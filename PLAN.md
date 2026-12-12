@@ -26,13 +26,13 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 |---|---|---|
 | 0 | Környezet: uv, PyTorch MPS, mappaszerkezet | ✅ kész |
 | 1 | Adat: letöltés, tisztítás, formázás, train/val felosztás | ✅ kész |
-| 2 | Tokenizálás: karakterszintű kódoló/dekódoló | ⏳ |
-| 3 | Bigram alapmodell, tanítási ciklus, loss | ⏳ |
+| 2 | Tokenizálás: karakterszintű kódoló/dekódoló | ✅ kész |
+| 3 | Bigram alapmodell, tanítási ciklus, loss | ✅ kész |
 | 4 | Self-attention lépésről lépésre → transformer blokk | ⏳ |
 | 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ⏳ |
 | 6 | Generálás: temperature, top-k, kezdőszöveg | ⏳ |
 | 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C) | ⏳ |
-| 8 | *(opcionális)* Saját BPE-tokenizáló | ⏳ |
+| 8 | *(opcionális)* Saját BPE-tokenizáló (512/1024/2048-es szótár), összevetés bit/karakterben; bővítés: BPE-dropout | ⏳ |
 | 9 | *(opcionális)* Generálás TypeScriptben, böngészőben | ⏳ |
 
 ## Döntések
@@ -61,10 +61,50 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 - **Eredmény (B forma, seed 1908):** train 3 523 191, val 407 215 karakter (10,4%), 119 validációs fejezet.
   Szótár: 90 karakter (az eredeti 80 + a versszámok 10 számjegye). A validációban nincs a tanítóból hiányzó karakter.
 
+### 2. fázis
+- **Közös kód a `gaspar/` csomagban** (`tokenizer.py`, `data.py`), a `pyproject.toml`-ban telepíthető csomagként.
+  A modell és a tanítási ciklus mindig a szkriptben marad, hogy egy fájlból látható legyen, mi történik.
+- **A szótár csak a tanítószövegből épül**; a szkript ellenőrzi, hogy a validációban nincs ismeretlen karakter.
+- **Rendezett karakterlista → determinisztikus ID-k** (`\n` = 0, szóköz = 1, …, a magyar ékezetesek a `z` után,
+  mert a rendezés Unicode-kódpont szerinti). Mentve: `data/prepared/vocab.json`.
+- **Tokenek binárisan, `uint8`-ként** (`train.bin`, `val.bin`), mert a szótár < 256. BPE-nél `uint16` kell majd.
+- Oda-vissza ellenőrzés (`decode(encode(x)) == x`) a teljes szövegen: rendben.
+
+### 3. fázis
+- **Számolt alapvonalak** (`04_baselines.py`): egyenletes, unigram, bigram +1 simítással.
+  A 8100 lehetséges karakterpárból 6232 soha nem fordul elő → simítás nélkül végtelen lenne a val loss.
+- **Neurális bigram** (`05_bigram.py`): `nn.Embedding(90, 90)`, 8100 paraméter, AdamW, lr 1e-2,
+  batch 32, block 8, 5000 lépés. A számolt bigramhoz konvergál, a megtanult táblázat sorai szinte azonosak.
+- **Kezdő loss 4,94, nem 4,50:** a standard normális kezdőértékek miatt az eloszlás már az elején sem egyenletes.
+  Később (transformer) ezt kisebb kezdőértékekkel javítjuk.
+- **CPU vs. GPU:** ennél a kis modellnél a CPU 2,5× gyorsabb (0,40 vs. 1,01 ms/lépés),
+  mert a GPU-ra küldés költsége nagyobb, mint a nyereség. Mindkét eszközön ugyanazok a loss-értékek
+  (a véletlenszám-generátor a CPU-n fut).
+
+### Loss-létra (validáció, karakterszint, B forma)
+
+| Modell | Val loss (nat/karakter) | bit/karakter | Paraméterek |
+|---|---|---|---|
+| Egyenletes | 4,500 | 6,49 | 0 |
+| Unigram (számolt) | 3,309 | 4,77 | 90 |
+| Bigram (számolt) | 2,532 | 3,65 | 8 100 |
+| Bigram (tanított) | 2,542 | 3,67 | 8 100 |
+| Transformer | ? | ? | ? |
+
+### 8. fázis – ötletek
+- Saját BPE kis szótárral (512 / 1024 / 2048), összevetés a karakterszintű modellel **bit/karakterben**
+  (a tokenenkénti loss nem hasonlítható közvetlenül).
+- **Bővítés: BPE-dropout / subword regularization** (Kudo 2018, Provilkov és tsai 2020): tanítás közben
+  véletlenszerűen kihagyott összevonások, így ugyanaz a szöveg többféle bontásban, keverten jut a modellhez.
+  A kihagyási arány (p) néhány értékét kipróbáljuk. Kérdés: segít-e kis adatnál a túltanulás ellen?
+
 ### Futtatás
 
 ```bash
 uv run scripts/00_check_env.py
 uv run scripts/01_download.py
 uv run scripts/02_prepare.py          # --format A|B|C, --seed, --val-fraction
+uv run scripts/03_tokenize.py
+uv run scripts/04_baselines.py
+uv run scripts/05_bigram.py           # --device auto|cpu|mps, --steps, --lr, --batch-size, --block-size
 ```

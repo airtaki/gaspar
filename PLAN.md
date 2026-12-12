@@ -81,6 +81,18 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
   mert a GPU-ra küldés költsége nagyobb, mint a nyereség. Mindkét eszközön ugyanazok a loss-értékek
   (a véletlenszám-generátor a CPU-n fut).
 
+### 4. fázis
+- **4a – a figyelem matematikája** (`06_attention_math.py`, tanítás nélkül):
+  - A múlt átlaga ciklussal, alsó háromszögmátrixszal és maszkolt softmax-szal: mindhárom azonos.
+    A softmaxos alakban a súlyok tetszőleges pontszámokból jöhetnek → ezt tanulja a self-attention.
+  - Egy fej: query („mit keresek?”), key („mit kínálok?”), value („ezt adom át”); pontszám = q·k,
+    ok-okozati maszk (nincs jövőbe nézés), soronként 1-re összegződő súlyok.
+  - Skálázás: var(q·k) ≈ d (4 → 4,0; 256 → 255), 1/√d-vel ≈ 1. Skálázás nélkül d = 256-nál a softmax
+    legnagyobb súlya átlagosan 0,93 (majdnem egy-forró), skálázva 0,36.
+  - Pozíció: beágyazás nélkül az „És monda Isten” és a betűinek keveréke az utolsó pozíción
+    azonos kimenetet ad → a figyelem a sorrendre vak, ezért kell a pozíció-beágyazás.
+- **4b – transformer lépcsőnként:** ⏳
+
 ### Loss-létra (validáció, karakterszint, B forma)
 
 | Modell | Val loss (nat/karakter) | bit/karakter | Paraméterek |
@@ -107,4 +119,5 @@ uv run scripts/02_prepare.py          # --format A|B|C, --seed, --val-fraction
 uv run scripts/03_tokenize.py
 uv run scripts/04_baselines.py
 uv run scripts/05_bigram.py           # --device auto|cpu|mps, --steps, --lr, --batch-size, --block-size
+uv run scripts/06_attention_math.py
 ```

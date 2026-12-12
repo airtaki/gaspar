@@ -1,0 +1,14 @@
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+
+# Adat: letöltött és generált fájlok (szkriptekkel bármikor újra előállíthatók)
+data/raw/
+data/prepared/
+
+# Később: tanítás közben mentett modellek
+checkpoints/
+
+# macOS
+.DS_Store

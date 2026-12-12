@@ -1,0 +1,230 @@
+"""1. fázis / b) A tanítószöveg előállítása és felosztása tanító- és validációs halmazra.
+
+Mit csinál?
+  1. Beolvassa a letöltött CSV-t (data/raw/HunKar.csv).
+  2. Tisztít: a ` jelet aposztrófra cseréli, az üres verseket kihagyja.
+  3. Fejezetekbe csoportosítja a verseket, és a választott formára alakítja őket.
+  4. A fejezetek véletlenszerű 10%-át a validációs halmazba teszi (rögzített seed).
+  5. Kiírja: data/prepared/train.txt, val.txt, info.json, és statisztikát a képernyőre.
+
+A három forma (--format):
+  A  csak a versek, soronként egy:
+       Kezdetben teremté Isten az eget és a földet.
+  B  fejezetcím + számozott versek (alapértelmezés):
+       Mózes első könyve 1. rész
+       1 Kezdetben teremté Isten az eget és a földet.
+  C  folyó szöveg: egy fejezet egy bekezdés, versszámok nélkül.
+
+  Mindhárom formában üres sor választja el a fejezeteket.
+
+Miért fejezetenként osztunk, és nem versenként?
+  A szomszédos versek nagyon hasonlók (ismétlődő szerkezetek, ugyanaz a történet).
+  Ha versenként kevernénk, minden validációs vers mellett ott lenne a szomszédja
+  a tanítóhalmazban, és a validációs loss túl optimista lenne (adatszivárgás).
+
+Futtatás:
+  uv run scripts/02_prepare.py                 # B forma, 10% validáció, seed 1908
+  uv run scripts/02_prepare.py --format A
+"""
+
+import argparse
+import collections
+import csv
+import json
+import random
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RAW_CSV = ROOT / "data" / "raw" / "HunKar.csv"
+OUT_DIR = ROOT / "data" / "prepared"
+
+# A CSV angol könyvnevei → a Károli-hagyomány magyar nevei.
+# Az írásmód a szövegben előforduló alakokat követi (pl. Ésaiás, Timótheus, thessalonikabeliek),
+# hogy a címek ne vigyenek be a korpuszétól eltérő helyesírást.
+BOOK_NAMES = {
+    "Genesis": "Mózes első könyve",
+    "Exodus": "Mózes második könyve",
+    "Leviticus": "Mózes harmadik könyve",
+    "Numbers": "Mózes negyedik könyve",
+    "Deuteronomy": "Mózes ötödik könyve",
+    "Joshua": "Józsué könyve",
+    "Judges": "A bírák könyve",
+    "Ruth": "Ruth könyve",
+    "I Samuel": "Sámuel első könyve",
+    "II Samuel": "Sámuel második könyve",
+    "I Kings": "A királyok első könyve",
+    "II Kings": "A királyok második könyve",
+    "I Chronicles": "A krónika első könyve",
+    "II Chronicles": "A krónika második könyve",
+    "Ezra": "Ezsdrás könyve",
+    "Nehemiah": "Nehémiás könyve",
+    "Esther": "Eszter könyve",
+    "Job": "Jób könyve",
+    "Psalms": "A zsoltárok könyve",
+    "Proverbs": "A példabeszédek könyve",
+    "Ecclesiastes": "A prédikátor könyve",
+    "Song of Solomon": "Énekek éneke",
+    "Isaiah": "Ésaiás próféta könyve",
+    "Jeremiah": "Jeremiás próféta könyve",
+    "Lamentations": "Jeremiás siralmai",
+    "Ezekiel": "Ezékiel próféta könyve",
+    "Daniel": "Dániel próféta könyve",
+    "Hosea": "Hóseás próféta könyve",
+    "Joel": "Jóel próféta könyve",
+    "Amos": "Ámós próféta könyve",
+    "Obadiah": "Abdiás próféta könyve",
+    "Jonah": "Jónás próféta könyve",
+    "Micah": "Mikeás próféta könyve",
+    "Nahum": "Náhum próféta könyve",
+    "Habakkuk": "Habakuk próféta könyve",
+    "Zephaniah": "Sofóniás próféta könyve",
+    "Haggai": "Aggeus próféta könyve",
+    "Zechariah": "Zakariás próféta könyve",
+    "Malachi": "Malakiás próféta könyve",
+    "Matthew": "Máté írása szerint való szent evangyéliom",
+    "Mark": "Márk írása szerint való szent evangyéliom",
+    "Luke": "Lukács írása szerint való szent evangyéliom",
+    "John": "János írása szerint való szent evangyéliom",
+    "Acts": "Az apostolok cselekedetei",
+    "Romans": "Pál apostol levele a rómabeliekhez",
+    "I Corinthians": "Pál apostol első levele a korinthusbeliekhez",
+    "II Corinthians": "Pál apostol második levele a korinthusbeliekhez",
+    "Galatians": "Pál apostol levele a galatákhoz",
+    "Ephesians": "Pál apostol levele az efézusbeliekhez",
+    "Philippians": "Pál apostol levele a filippibeliekhez",
+    "Colossians": "Pál apostol levele a kolossébeliekhez",
+    "I Thessalonians": "Pál apostol első levele a thessalonikabeliekhez",
+    "II Thessalonians": "Pál apostol második levele a thessalonikabeliekhez",
+    "I Timothy": "Pál apostol első levele Timótheushoz",
+    "II Timothy": "Pál apostol második levele Timótheushoz",
+    "Titus": "Pál apostol levele Titushoz",
+    "Philemon": "Pál apostol levele Filemonhoz",
+    "Hebrews": "A zsidókhoz írt levél",
+    "James": "Jakab apostol levele",
+    "I Peter": "Péter apostol első levele",
+    "II Peter": "Péter apostol második levele",
+    "I John": "János apostol első levele",
+    "II John": "János apostol második levele",
+    "III John": "János apostol harmadik levele",
+    "Jude": "Júdás apostol levele",
+    "Revelation of John": "János apostol mennyei jelenésekről való könyve",
+}
+
+
+def clean(text: str) -> str:
+    """Csak a nyilvánvaló hibák javítása.
+
+    A ` (backtick) az Ésaiás 28:23 és 32:9 versben hangkiesést jelöl (szavam` = szavamat),
+    vagyis valójában aposztróf.
+    """
+    return text.replace("`", "'").strip()
+
+
+def load_chapters() -> list[dict]:
+    """A versek fejezetekbe csoportosítva, a kanonikus sorrendben.
+
+    Üres versek: az adatbázis egységes (angol) versszámozást használ, ezért ahol a magyar
+    szöveg máshogy tagolódik, ott üres sorok maradnak. Három vers ténylegesen hiányzik
+    (Jn 21:1, ApCsel 12:6, 15:18). Mindegyiket kihagyjuk.
+    """
+    chapters: list[dict] = []
+    skipped = 0
+    with RAW_CSV.open(encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            text = clean(row["Text"])
+            if not text:
+                skipped += 1
+                continue
+            key = (row["Book"], int(row["Chapter"]))
+            if not chapters or chapters[-1]["key"] != key:
+                chapters.append({"key": key, "verses": []})
+            chapters[-1]["verses"].append((int(row["Verse"]), text))
+    print(f"Kihagyott üres versek: {skipped}")
+    return chapters
+
+
+def render(chapter: dict, fmt: str) -> str:
+    """Egy fejezet szövege a választott formában (a végén sortöréssel)."""
+    book, num = chapter["key"]
+    verses = chapter["verses"]
+    if fmt == "A":
+        return "".join(f"{text}\n" for _, text in verses)
+    if fmt == "B":
+        header = f"{BOOK_NAMES[book]} {num}. rész\n"
+        return header + "".join(f"{v} {text}\n" for v, text in verses)
+    if fmt == "C":
+        return " ".join(text for _, text in verses) + "\n"
+    raise ValueError(f"ismeretlen forma: {fmt}")
+
+
+def describe(name: str, text: str) -> collections.Counter:
+    counts = collections.Counter(text)
+    print(f"  {name:5}  {len(text):>10,} karakter   {len(counts):>3} különböző karakter")
+    return counts
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--format", choices=["A", "B", "C"], default="B", help="a tanítószöveg formája")
+    parser.add_argument("--val-fraction", type=float, default=0.1, help="a validációs fejezetek aránya")
+    parser.add_argument("--seed", type=int, default=1908, help="a véletlen felosztás magja")
+    args = parser.parse_args()
+
+    if not RAW_CSV.exists():
+        raise SystemExit("Hiányzik a CSV – előbb futtasd: uv run scripts/01_download.py")
+
+    chapters = load_chapters()
+    missing = {book for book, _ in (c["key"] for c in chapters)} - BOOK_NAMES.keys()
+    if missing:
+        raise SystemExit(f"Nincs magyar név ezekhez a könyvekhez: {missing}")
+    print(f"Fejezetek: {len(chapters)}, versek: {sum(len(c['verses']) for c in chapters):,}")
+
+    # Véletlen fejezetek a validációhoz. A rögzített seed miatt minden futás ugyanazt adja.
+    # A kiválasztás után mindkét halmaz megtartja a kanonikus sorrendet.
+    rng = random.Random(args.seed)
+    n_val = round(len(chapters) * args.val_fraction)
+    val_idx = set(rng.sample(range(len(chapters)), n_val))
+
+    train_parts, val_parts = [], []
+    for i, ch in enumerate(chapters):
+        (val_parts if i in val_idx else train_parts).append(render(ch, args.format))
+    # A fejezeteket üres sor választja el egymástól.
+    train_text = "\n".join(train_parts)
+    val_text = "\n".join(val_parts)
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "train.txt").write_text(train_text, encoding="utf-8")
+    (OUT_DIR / "val.txt").write_text(val_text, encoding="utf-8")
+
+    val_chapters = [f"{chapters[i]['key'][0]} {chapters[i]['key'][1]}" for i in sorted(val_idx)]
+    info = {
+        "format": args.format,
+        "seed": args.seed,
+        "val_fraction": args.val_fraction,
+        "train_chapters": len(chapters) - n_val,
+        "val_chapters": val_chapters,
+    }
+    (OUT_DIR / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(f"\nForma: {args.format}   seed: {args.seed}   validáció: {n_val} fejezet")
+    train_counts = describe("train", train_text)
+    val_counts = describe("val", val_text)
+    print(f"  arány: a validáció a teljes szöveg {len(val_text) / (len(train_text) + len(val_text)):.1%}-a")
+
+    # Fontos ellenőrzés a karakterszintű tokenizáláshoz: ha a validációs halmazban olyan
+    # karakter van, ami a tanítóban nincs, azt a modell nem ismeri, és el sem tudja kódolni.
+    only_val = set(val_counts) - set(train_counts)
+    print(f"  csak a validációban előforduló karakter: {sorted(only_val) or 'nincs'}")
+
+    vocab = "".join(sorted(set(train_counts) | set(val_counts)))
+    print(f"\nSzótár ({len(vocab)} karakter): {vocab!r}")
+    rare = sorted((n, ch) for ch, n in (train_counts + val_counts).items() if n < 100)
+    print("Ritka karakterek (<100):", ", ".join(f"{ch!r}×{n}" for n, ch in rare))
+
+    print("\nA tanítószöveg eleje:\n" + "-" * 60)
+    print(train_text[:600])
+    print("-" * 60)
+
+
+if __name__ == "__main__":
+    main()

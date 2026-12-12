@@ -12,3 +12,6 @@ checkpoints/
 
 # macOS
 .DS_Store
+
+# Képek, futási eredmények
+outputs/

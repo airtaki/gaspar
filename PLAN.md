@@ -28,7 +28,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 1 | Adat: letöltés, tisztítás, formázás, train/val felosztás | ✅ kész |
 | 2 | Tokenizálás: karakterszintű kódoló/dekódoló | ✅ kész |
 | 3 | Bigram alapmodell, tanítási ciklus, loss | ✅ kész |
-| 4 | Self-attention lépésről lépésre → transformer blokk | ⏳ |
+| 4 | Self-attention lépésről lépésre → transformer blokk | ✅ kész |
 | 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ⏳ |
 | 6 | Generálás: temperature, top-k, kezdőszöveg | ⏳ |
 | 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C) | ⏳ |
@@ -91,7 +91,20 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
     legnagyobb súlya átlagosan 0,93 (majdnem egy-forró), skálázva 0,36.
   - Pozíció: beágyazás nélkül az „És monda Isten” és a betűinek keveréke az utolsó pozíción
     azonos kimenetet ad → a figyelem a sorrendre vak, ezért kell a pozíció-beágyazás.
-- **4b – transformer lépcsőnként:** ⏳
+- **4b – transformer lépcsőnként** (`07_transformer.py --stage 0..6`): C = 128, kontextus 128, 4 fej, 4 blokk,
+  batch 32, 5000 lépés, AdamW lr 1e-3, GPT-2-stílusú kezdőértékek (normális, 0,02 szórás) → kezdő loss ≈ ln 90.
+  - **1 → 2. lépcső:** 4 fej × 32 ugyanannyi paraméter, mint 1 fej × 128, mégis 2,36 → 2,13. Pusztán a szerkezet hozza.
+  - **4. lépcső (4 blokk, maradék és normalizálás nélkül) megreked 3,31-en = pontosan az unigram loss.**
+    A kimenet nem függ a bemenettől, a modell csak a karaktergyakoriságot tanulja meg. Mérés kezdéskor:
+    a jel szórása blokkonként ~100×-osára zsugorodik (2,8e-2 → 1,0e-9). Ellenpróba a PyTorch alapértelmezett
+    kezdőértékeivel: ugyanúgy 3,31. Tanulság: mély háló maradék kapcsolat nélkül nem tanítható.
+  - **5. lépcső (reziduális kapcsolatok):** 3,31 → 1,43 – a legnagyobb ugrás.
+  - **6. lépcső (LayerNorm):** 1,29. Train 1,24 vs. val 1,29: megjelenik a túltanulás eleje → 5. fázis, dropout.
+  - **CPU vs. GPU** (6. lépcső): GPU 17 ms/lépés, CPU 38 ms/lépés → ennél a méretnél már a GPU nyer (2,2×).
+  - **Figyelemtérkép** (`--plot-attention`, `outputs/attention_stage6.png`): az 1. rétegben helyi, átlós
+    (előző karakterek) fejek; a 2. réteg 1. fejénél egy szó minden karaktere ugyanarra a pozícióra, a szó előtti
+    részre figyel („szókezdet-fej”); a 2. réteg 3. feje élesen az előző karakterre figyel.
+  - Generált szöveg (6. lépcső): versszámok, *És*, *az Isten*, *fejedelme*, *Roboámnak*, *szolgák*; értelem nincs.
 
 ### Loss-létra (validáció, karakterszint, B forma)
 
@@ -101,7 +114,13 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | Unigram (számolt) | 3,309 | 4,77 | 90 |
 | Bigram (számolt) | 2,532 | 3,65 | 8 100 |
 | Bigram (tanított) | 2,542 | 3,67 | 8 100 |
-| Transformer | ? | ? | ? |
+| Tr. 0: beágyazás + pozíció, figyelem nélkül | 2,535 | 3,66 | 39 514 |
+| Tr. 1: + egy figyelőfej | 2,363 | 3,41 | 88 666 |
+| Tr. 2: + 4 fej | 2,126 | 3,07 | 88 666 |
+| Tr. 3: + feed-forward | 1,960 | 2,83 | 220 378 |
+| Tr. 4: + 4 blokk (maradék, norma nélkül) | 3,309 | 4,77 | 762 970 |
+| Tr. 5: + reziduális kapcsolatok | 1,429 | 2,06 | 829 018 |
+| Tr. 6: + LayerNorm (teljes GPT-blokk) | **1,286** | **1,86** | 831 322 |
 
 ### 8. fázis – ötletek
 - Saját BPE kis szótárral (512 / 1024 / 2048), összevetés a karakterszintű modellel **bit/karakterben**
@@ -120,4 +139,5 @@ uv run scripts/03_tokenize.py
 uv run scripts/04_baselines.py
 uv run scripts/05_bigram.py           # --device auto|cpu|mps, --steps, --lr, --batch-size, --block-size
 uv run scripts/06_attention_math.py
+uv run scripts/07_transformer.py --stage 6 --plot-attention   # --stage 0..6, --device, --steps, --n-embd, --block-size
 ```

@@ -33,7 +33,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 6 | Generálás: temperature, top-k, top-p, kezdőszöveg; mérések | ✅ kész |
 | 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | ✅ kész (7a, 1–10. csoport) |
 | 8 | Tokenizálók: ábécé, szótag, saját BPE (512/1024/2048), összevetés bit/karakterben; BPE-dropout | ✅ kész (8a, 8b) |
-| 9 | *(opcionális)* Generálás TypeScriptben, böngészőben | ⏳ |
+| 9 | Generálás TypeScriptben, böngészőben: saját forward, KV-cache, felület | 🔄 folyamatban (9a kész) |
 
 ## Döntések
 
@@ -520,6 +520,30 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
   véletlenszerűen kihagyott összevonások, így ugyanaz a szöveg többféle bontásban, keverten jut a modellhez.
   A kihagyási arány (p) néhány értékét kipróbáljuk. Kérdés: segít-e kis adatnál a túltanulás ellen?
 
+### 9. fázis
+
+- **9a – Export és a modell számítása TypeScriptben** (felület még nincs). A modell előre-számítását
+  könyvtár nélkül, egyszerű ciklusokkal írtuk meg (`web/src/ops.ts`: lineáris réteg, LayerNorm, softmax,
+  ReLU/GELU; `web/src/model.ts`: beágyazás, többfejes oksági figyelem, feed-forward, maradék kapcsolat),
+  és a karakter- és a BPE-tokenizálót is (`web/src/tokenizer.ts`). Az exportot a
+  `scripts/15_export_web.py` készíti (`web/public/models/<név>/`: `manifest.json`, `weights.bin` float32-ben,
+  valamint próbaadatok). A tesztek Node beépített tesztfuttatójával, fordítás nélkül futnak (`cd web && npm test`).
+
+  | ellenőrzés | steps10k (karakter) | bpe512 |
+  |---|---|---|
+  | logitok 64 tokenre: legnagyobb eltérés a PyTorch-tól | 1,1·10⁻⁵ | 1,2·10⁻⁵ |
+  | azonos legvalószínűbb token | 64/64 | 64/64 |
+  | mohó generálás (60 token) | azonos | azonos |
+  | tokenizálás a teljes val-szövegen (Python val.bin-nel) | azonos (6 ms) | azonos (62 ms) |
+  | sebesség KV-cache nélkül | 3,6 token/s | 4,7 token/s |
+
+  - Az eltérés (10⁻⁵) a kerekítésből jön: a JS a szorzatösszegeket 64 bites számként gyűjti, a PyTorch
+    32 bitesként. A logitok nagysága ~19, tehát a relatív eltérés ~10⁻⁶ – a modell ugyanaz.
+  - A mohó (T = 0) generálás a BPE-modellnél ismétlésbe fut (*„és a te beszédedet megtartod, és a te
+    beszédedet megtartod…”*) – ez a mohó dekódolás ismert hibája, ezért kell a mintavétel (6. fázis).
+  - Sebesség: egy 64 tokenes előre-számítás ~0,4 s (≈ 3,4 GFLOP/s egy szálon). KV-cache nélkül minden új
+    tokennél az egész eddigi szöveget újraszámoljuk – ezt javítja a 9b.
+
 ### Futtatás
 
 ```bash
@@ -547,4 +571,6 @@ uv run scripts/02_prepare.py --format C --out-dir data/formatC   # + 03_tokenize
 uv run scripts/08_train.py --name x --activation gelu --dtype bfloat16   # --tie-weights, --data-dir, --block-size
 uv run scripts/10_generate.py --name gpt10m --plain           # folyó szöveg, versszámok és fejlécek nélkül
 uv run scripts/14_tokenizers.py | tee outputs/tokenizers.log   # 8a: ábécé, szótag, BPE; → data/tok_<név>/
+uv run scripts/15_export_web.py --name steps10k               # 9a: export a böngészős változathoz → web/public/models/
+cd web && npm test                                           # 9a: a TS-modell és -tokenizáló összevetése a PyTorch-csal
 ```

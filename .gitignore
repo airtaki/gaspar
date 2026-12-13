@@ -14,3 +14,8 @@ checkpoints/
 
 # Képek, futási eredmények
 outputs/
+
+# Böngészős változat: az exportált modellek (scripts/15_export_web.py) és a node-csomagok
+web/public/models/
+web/node_modules/
+web/dist/

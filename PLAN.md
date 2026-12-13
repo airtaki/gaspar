@@ -31,7 +31,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 4 | Self-attention lépésről lépésre → transformer blokk | ✅ kész |
 | 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ✅ kész |
 | 6 | Generálás: temperature, top-k, top-p, kezdőszöveg; mérések | ✅ kész |
-| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | 🔄 folyamatban (7a, 1–9. csoport kész; 10. hátra) |
+| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | 🔄 folyamatban (7a, 1–10. csoport kész; a recept javítása hátra) |
 | 8 | *(opcionális)* Saját BPE-tokenizáló (512/1024/2048-es szótár), összevetés bit/karakterben; bővítés: BPE-dropout | ⏳ |
 | 9 | *(opcionális)* Generálás TypeScriptben, böngészőben | ⏳ |
 
@@ -330,6 +330,34 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
     fejléceket (a modell ugyanúgy generálja őket, csak nem látszanak).
   - **Következtetés a 10. csoporthoz:** marad a 256-os kontextus és a B forma; a GELU és a bfloat16
     bekerül; a súlymegosztás nem számít. A bfloat16-tal a mély modell 10 000 lépése is elfér kb. fél órában.
+
+- **10. csoport – a „legjobb recept”** (`uv run scripts/13_compare.py --groups 0,2,4,7,10`; ábra:
+  `outputs/loss_deep21m_recipe_d02_recipe_d01.png`). Mindkét futás: 12 réteg, GELU, bfloat16, 10 000 lépés;
+  csak a dropout különbözik. Várakozás (előre leírva): `recipe_d02` pontos val 0,978–0,988, csúszó 0,93–0,94;
+  `recipe_d01` ugyanannyi vagy legfeljebb 0,01-gyel rosszabb.
+
+  | futás | leg. lépés | val | csúszó | vers | train (végén) | val (végén) | perc |
+  |---|---|---|---|---|---|---|---|
+  | steps10k (6 réteg, 10k) | 8500 | 0,9992 | 0,9500 | 0,9810 | 0,77 | 1,00 | 24,4 |
+  | deep21m (12 réteg, 5k) | 5000 | 1,0012 | 0,9518 | 0,9831 | 0,76 | 1,00 | 24,2 |
+  | recipe_d02 | **3750** | **1,0197** | 0,9692 | 1,0008 | 0,44 | 1,13 | 29,7 |
+  | recipe_d01 | **3000** | **1,0398** | 0,9932 | 1,0251 | 0,24 | 1,46 | 29,7 |
+
+  - **A várakozás nagyot tévedett:** a recept nem a legjobb lett, hanem alig jobb az alapmodellnél (d02), illetve
+    rosszabb nála (d01). A hatások nemhogy nem adódtak össze, hanem *kioltották* egymást.
+  - **Mi történt?** A görbén jól látszik: a 21 M-es modell a teljes adaton kb. 3500–4000 lépés (≈ 16–18-szori
+    végigolvasás) után kezd magolni. A 10 000 lépéses koszinuszos ütemezésben ekkor a tanulási ráta még magas
+    (7,4·10⁻⁴), a „lehűlés” csak jóval később jönne – addigra a val loss már emelkedik. A legjobb checkpoint
+    tehát egy *lehűtetlen* modell. Azonos lépésnél (3750) a két 12 rétegű modell train lossa azonos (0,82),
+    de a deep21m val lossa 1,010 (lr 2,4·10⁻⁴), a receptté 1,021 (lr 7,4·10⁻⁴): **a lehűlés kb. 0,01-et ér**.
+    Ezt a pozíciók szerinti bontás is mutatja: a recept a rövid előzményű jóslásban (0–7. pozíció) +0,02–0,03-mal
+    rosszabb az alapmodellnél – a „zajos”, lehűtetlen súlyok ott látszanak.
+  - **Dropout 0,1:** a túltanulás még korábban (3000. lépés) és sokkal erősebben indul; a végén a train 0,24,
+    a val 1,46 – a modell jórészt kívülről tudja a tanítószöveget. Nagy modellnél a dropout nem fék, hanem kötél.
+  - **Tanulság:** a 4–5. csoport következtetése („a korlátot a számítás adja, nem az adat”) *külön-külön* igaz
+    volt: a 10 M-es modell 10 000 lépésig, a 21 M-es 5000 lépésig nem magol. *Együtt* viszont a modell elér az
+    adat korlátjához: 21 M paraméter × 46-szori végigolvasás már sok 3,5 M karakterhez. A kísérleteket nem
+    lehet egyenként optimalizálni és utána összerakni; a méret, a hossz és a regularizálás együtt hangolandó.
 
 ### Loss-létra (validáció, karakterszint, B forma)
 

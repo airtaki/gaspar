@@ -42,6 +42,8 @@ EXPERIMENTS = [
     # 10. csoport: a nyertesek együtt (mély + GELU + bfloat16 + 10 000 lépés); csak a dropout különbözik.
     (10, "recipe_d02", ["--n-layer", "12", "--activation", "gelu", "--dtype", "bfloat16", "--max-steps", "10000", "--dropout", "0.2"], "recept: 12 réteg, GELU, bf16, 10k lépés, dropout 0,2"),
     (10, "recipe_d01", ["--n-layer", "12", "--activation", "gelu", "--dtype", "bfloat16", "--max-steps", "10000", "--dropout", "0.1"], "recept: 12 réteg, GELU, bf16, 10k lépés, dropout 0,1"),
+    # A 10k-s recept túltanult, mielőtt a tanulási ráta lehűlt volna → ugyanez 5000 lépéssel.
+    (10, "recipe5k", ["--n-layer", "12", "--activation", "gelu", "--dtype", "bfloat16", "--max-steps", "5000"], "recept 5000 lépéssel: 12 réteg, GELU, bf16, dropout 0,2"),
 ]
 
 DATASETS = {

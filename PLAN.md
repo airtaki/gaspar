@@ -31,7 +31,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 4 | Self-attention lépésről lépésre → transformer blokk | ✅ kész |
 | 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ✅ kész |
 | 6 | Generálás: temperature, top-k, top-p, kezdőszöveg; mérések | ✅ kész |
-| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | 🔄 folyamatban (7a, 1–10. csoport kész; a recept javítása hátra) |
+| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | ✅ kész (7a, 1–10. csoport) |
 | 8 | *(opcionális)* Saját BPE-tokenizáló (512/1024/2048-es szótár), összevetés bit/karakterben; bővítés: BPE-dropout | ⏳ |
 | 9 | *(opcionális)* Generálás TypeScriptben, böngészőben | ⏳ |
 
@@ -342,6 +342,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
   | deep21m (12 réteg, 5k) | 5000 | 1,0012 | 0,9518 | 0,9831 | 0,76 | 1,00 | 24,2 |
   | recipe_d02 | **3750** | **1,0197** | 0,9692 | 1,0008 | 0,44 | 1,13 | 29,7 |
   | recipe_d01 | **3000** | **1,0398** | 0,9932 | 1,0251 | 0,24 | 1,46 | 29,7 |
+| recipe5k (ua., 5000 lépés) | 5000 | **1,0112** | 0,9654 | 0,9970 | 0,72 | 1,01 | 14,8 |
 
   - **A várakozás nagyot tévedett:** a recept nem a legjobb lett, hanem alig jobb az alapmodellnél (d02), illetve
     rosszabb nála (d01). A hatások nemhogy nem adódtak össze, hanem *kioltották* egymást.
@@ -358,6 +359,15 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
     volt: a 10 M-es modell 10 000 lépésig, a 21 M-es 5000 lépésig nem magol. *Együtt* viszont a modell elér az
     adat korlátjához: 21 M paraméter × 46-szori végigolvasás már sok 3,5 M karakterhez. A kísérleteket nem
     lehet egyenként optimalizálni és utána összerakni; a méret, a hossz és a regularizálás együtt hangolandó.
+  - **Javított recept, 5000 lépéssel (`recipe5k`)** – várakozás: 0,995–1,000, csúszó 0,945–0,950. Valóság:
+    **1,0112 / 0,9654**, vagyis *rosszabb*, mint a mély modell GELU és bfloat16 nélkül (deep21m: 1,0012 / 0,9518).
+    A túltanulás itt sem tűnt el: a val loss 4000 lépés után megállt (1,012–1,014), a rés 0,297 (deep21m: 0,246),
+    a train loss alacsonyabb (0,72 vs 0,76). A GELU a 10 M-es, még nem túltanuló modellnél javított, mert jobban
+    illeszkedik – a 21 M-es, az adat határán járó modellnél ugyanez a jobb illeszkedés már túltanulás.
+    *Fenntartás:* a deep21m-hez képest két dolog változott (GELU és bfloat16), ezért ez a magyarázat valószínű, de
+    nem bizonyított; a bfloat16 a 10 M-es modellnél semleges volt. Egy „12 réteg + bfloat16, ReLU” futás választaná szét.
+  - **A 7. fázis eddigi legjobbja tehát a két egyszerű változtatás:** 10 000 lépés (0,999 / 0,950) és 12 réteg
+    (1,001 / 0,952). Minden kombináció rosszabb lett – ennyi adatnál ennyi a modell.
 
 ### Loss-létra (validáció, karakterszint, B forma)
 

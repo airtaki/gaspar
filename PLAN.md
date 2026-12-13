@@ -29,9 +29,9 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 2 | Tokenizálás: karakterszintű kódoló/dekódoló | ✅ kész |
 | 3 | Bigram alapmodell, tanítási ciklus, loss | ✅ kész |
 | 4 | Self-attention lépésről lépésre → transformer blokk | ✅ kész |
-| 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ⏳ |
+| 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ✅ kész |
 | 6 | Generálás: temperature, top-k, kezdőszöveg | ⏳ |
-| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C) | ⏳ |
+| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | ⏳ |
 | 8 | *(opcionális)* Saját BPE-tokenizáló (512/1024/2048-es szótár), összevetés bit/karakterben; bővítés: BPE-dropout | ⏳ |
 | 9 | *(opcionális)* Generálás TypeScriptben, böngészőben | ⏳ |
 
@@ -106,6 +106,25 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
     részre figyel („szókezdet-fej”); a 2. réteg 3. feje élesen az előző karakterre figyel.
   - Generált szöveg (6. lépcső): versszámok, *És*, *az Isten*, *fejedelme*, *Roboámnak*, *szolgák*; értelem nincs.
 
+### 5. fázis
+- **Tiszta modell a csomagban** (`gaspar/model.py`): `GPTConfig` + `GPT`, kötegelt figyelem (egy `qkv` réteg,
+  a fejek külön tenzordimenzióban), dropout négy helyen, opcionálisan beépített figyelőfüggvény (`sdpa`).
+- **Ellenőrzések** (`08_train.py`):
+  - `--check-attention`: a kézi és a beépített figyelem azonos (logit-eltérés 2·10⁻⁶, loss 6 tizedesig egyezik).
+    MPS-en a beépített nem gyorsabb (144 ms/lépés mindkettő).
+  - `--overfit-batch`: egyetlen adag 300 lépés alatt 4,53 → 0,0035, tehát a modell képes tanulni.
+  - 6. lépcső beállításaival az új kód val loss-a 1,280 (a 07-es 1,286 mellett) → az átírás helyes.
+    A kötegelt fejek miatt gyorsabb is: 9 ms/lépés a korábbi 14 helyett.
+- **Éles tanítás** (`gpt10m`): 6 réteg, 6 fej, C = 384, kontextus 256, dropout 0,2, batch 64,
+  5000 lépés (≈ 23 epoch), lr 1e-3 → 1e-4 (200 lépés bemelegítés + koszinusz), weight decay 0,1 (csak 2D),
+  AdamW β2 = 0,99, gradiens-vágás 1,0. 10,8 M paraméter, 12,2 perc tanítás (146 ms/lépés).
+  - **Eredmény: val 1,019 (1,47 bit/karakter)**, train 0,890.
+  - A val loss a végéig csökkent (a legjobb checkpoint az utolsó), de egyre lassabban; a train–val rés
+    1000 lépésnél 0,02, a végén 0,13 → a modell egyre többet magol be, de még nem romlik a validáción.
+  - Checkpointok: `checkpoints/gpt10m/best.pt` (43 MB), `last.pt` (130 MB, optimalizálóval).
+  - Minta: *„19 Azután elküldé Ábrahám Mózest a hatalmat, és vele Mózes a törvényeket, Izráel fiait, a miképen
+    cselekedett vala az Úr …”* – szinte csak valódi szavak, hihető mondatszerkezet, értelem nincs.
+
 ### Loss-létra (validáció, karakterszint, B forma)
 
 | Modell | Val loss (nat/karakter) | bit/karakter | Paraméterek |
@@ -120,7 +139,8 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | Tr. 3: + feed-forward | 1,960 | 2,83 | 220 378 |
 | Tr. 4: + 4 blokk (maradék, norma nélkül) | 3,309 | 4,77 | 762 970 |
 | Tr. 5: + reziduális kapcsolatok | 1,429 | 2,06 | 829 018 |
-| Tr. 6: + LayerNorm (teljes GPT-blokk) | **1,286** | **1,86** | 831 322 |
+| Tr. 6: + LayerNorm (teljes GPT-blokk) | 1,286 | 1,86 | 831 322 |
+| GPT 10M (5. fázis, dropout, lr-ütemezés) | **1,019** | **1,47** | 10 808 154 |
 
 ### 8. fázis – ötletek
 - Saját BPE kis szótárral (512 / 1024 / 2048), összevetés a karakterszintű modellel **bit/karakterben**
@@ -140,4 +160,8 @@ uv run scripts/04_baselines.py
 uv run scripts/05_bigram.py           # --device auto|cpu|mps, --steps, --lr, --batch-size, --block-size
 uv run scripts/06_attention_math.py
 uv run scripts/07_transformer.py --stage 6 --plot-attention   # --stage 0..6, --device, --steps, --n-embd, --block-size
+uv run scripts/08_train.py --check-attention
+uv run scripts/08_train.py --overfit-batch --max-steps 300 --batch-size 16
+uv run scripts/08_train.py --name gpt10m                     # ~15 perc; --resume a folytatáshoz
+uv run scripts/09_plot_loss.py --name gpt10m                 # → outputs/loss_gpt10m.png
 ```

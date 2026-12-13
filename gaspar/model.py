@@ -7,6 +7,8 @@ Eltérések a 6. lépcsőhöz képest:
     ugyanaz, mint külön Head-modulokkal, csak gyorsabb.
   - Opcionálisan a PyTorch beépített, optimalizált figyelőfüggvénye (scaled_dot_product_attention).
   - Dropout négy helyen: beágyazások után, a figyelmi súlyokon, a figyelem és a feed-forward kimenetén.
+  - Kísérleti kapcsolók (7. fázis): ReLU helyett GELU a feed-forward rétegben; súlymegosztás a bemeneti
+    beágyazás és a kimeneti réteg között.
 """
 
 from dataclasses import dataclass
@@ -25,6 +27,8 @@ class GPTConfig:
     n_embd: int = 384  # C
     dropout: float = 0.2
     attention: str = "sdpa"  # "sdpa" (beépített) vagy "manual" (kézzel írt, mint a 4. fázisban)
+    activation: str = "relu"  # "relu" vagy "gelu" (a GPT-2 óta ez a szokásos)
+    tie_weights: bool = False  # a token-beágyazás és a kimeneti réteg ugyanazt a mátrixot használja
 
 
 class CausalSelfAttention(nn.Module):
@@ -72,7 +76,7 @@ class FeedForward(nn.Module):
         super().__init__()
         self.net = nn.Sequential(
             nn.Linear(cfg.n_embd, 4 * cfg.n_embd),
-            nn.ReLU(),
+            nn.GELU() if cfg.activation == "gelu" else nn.ReLU(),
             nn.Linear(4 * cfg.n_embd, cfg.n_embd),
             nn.Dropout(cfg.dropout),
         )
@@ -106,6 +110,11 @@ class GPT(nn.Module):
         self.ln_f = nn.LayerNorm(cfg.n_embd)
         self.lm_head = nn.Linear(cfg.n_embd, cfg.vocab_size)
         self.apply(self._init_weights)
+        if cfg.tie_weights:
+            # Súlymegosztás: a kimeneti réteg mátrixa (V × C) ugyanaz a paraméter, mint a token-beágyazásé
+            # (V × C). Bemenetkor „karakter → vektor”, kimenetkor „vektor → mennyire hasonlít az egyes
+            # karakterekhez”. Nagy szótárnál sok paramétert spórol; nálunk (90 × 384) csak ~35 ezret.
+            self.lm_head.weight = self.token_embedding_table.weight
 
     @staticmethod
     def _init_weights(module: nn.Module) -> None:

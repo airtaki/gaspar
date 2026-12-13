@@ -27,12 +27,26 @@ EXPERIMENTS = [
     (5, "frac10", ["--data-dir", "data/frac10"], "a tanítószöveg 10%-a"),
     (5, "frac30", ["--data-dir", "data/frac30"], "a tanítószöveg 30%-a (≈ tiny Shakespeare)"),
     (5, "frac60", ["--data-dir", "data/frac60"], "a tanítószöveg 60%-a"),
+    # 6. Kontextushossz. Az adag karakterszáma (64 × 256 = 16 384) változatlan, csak a kontextus hossza más.
+    #    Összevetés a csúszóablakos lossal (minden karakter a saját kontextusa ≥ 7/8-ával).
+    (6, "ctx128", ["--block-size", "128", "--batch-size", "128"], "kontextus 128 (128 × 128 karakter/adag)"),
+    (6, "ctx512", ["--block-size", "512", "--batch-size", "32"], "kontextus 512 (32 × 512 karakter/adag)"),
+    # 7. Architektúra-részletek.
+    (7, "gelu", ["--activation", "gelu"], "GELU a ReLU helyett"),
+    (7, "tied", ["--tie-weights"], "súlymegosztás (beágyazás = kimenet)"),
+    # 8. Adatforma: A (csak versek) és C (folyó szöveg); összevetés csak a versek szövegén.
+    (8, "formatA", ["--data-dir", "data/formatA"], "A forma: versek soronként, szám nélkül"),
+    (8, "formatC", ["--data-dir", "data/formatC"], "C forma: fejezetenként folyó szöveg"),
+    # 9. Számítási pontosság.
+    (9, "bf16", ["--dtype", "bfloat16"], "bfloat16 vegyes pontosság"),
 ]
 
 DATASETS = {
     "data/frac10": ["--train-fraction", "0.1"],
     "data/frac30": ["--train-fraction", "0.3"],
     "data/frac60": ["--train-fraction", "0.6"],
+    "data/formatA": ["--format", "A"],
+    "data/formatC": ["--format", "C"],
 }
 
 

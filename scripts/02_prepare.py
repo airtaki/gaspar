@@ -6,6 +6,9 @@ Mit csinál?
   3. Fejezetekbe csoportosítja a verseket, és a választott formára alakítja őket.
   4. A fejezetek véletlenszerű 10%-át a validációs halmazba teszi (rögzített seed).
   5. Kiírja: data/prepared/train.txt, val.txt, info.json, és statisztikát a képernyőre.
+     A val_verse_mask.bin karakterenként 1 bájt: 1, ha a karakter a versek szövegéhez tartozik, 0, ha
+     szerkezeti jel (fejezetcím, versszám, elválasztó szóköz vagy sortörés). Ezzel a három forma
+     ugyanazokon a karaktereken mérhető (7. fázis, 8. csoport).
      (--out-dir esetén máshová; --train-fraction esetén a tanítófejezeteknek csak egy véletlen része
      kerül be, a validációs halmaz változatlan – ez a 7. fázis adatmennyiség-kísérletéhez kell.)
 
@@ -146,18 +149,41 @@ def load_chapters() -> list[dict]:
     return chapters
 
 
-def render(chapter: dict, fmt: str) -> str:
-    """Egy fejezet szövege a választott formában (a végén sortöréssel)."""
+def render_parts(chapter: dict, fmt: str) -> list[tuple[str, bool]]:
+    """Egy fejezet darabjai a választott formában: (szöveg, versszöveg-e) párok, a végén sortöréssel."""
     book, num = chapter["key"]
     verses = chapter["verses"]
+    parts: list[tuple[str, bool]] = []
     if fmt == "A":
-        return "".join(f"{text}\n" for _, text in verses)
-    if fmt == "B":
-        header = f"{BOOK_NAMES[book]} {num}. rész\n"
-        return header + "".join(f"{v} {text}\n" for v, text in verses)
-    if fmt == "C":
-        return " ".join(text for _, text in verses) + "\n"
-    raise ValueError(f"ismeretlen forma: {fmt}")
+        for _, text in verses:
+            parts += [(text, True), ("\n", False)]
+    elif fmt == "B":
+        parts.append((f"{BOOK_NAMES[book]} {num}. rész\n", False))
+        for v, text in verses:
+            parts += [(f"{v} ", False), (text, True), ("\n", False)]
+    elif fmt == "C":
+        for k, (_, text) in enumerate(verses):
+            parts += [(" " if k else "", False), (text, True)]
+        parts.append(("\n", False))
+    else:
+        raise ValueError(f"ismeretlen forma: {fmt}")
+    return parts
+
+
+def render(chapter: dict, fmt: str) -> tuple[str, list[int]]:
+    """Egy fejezet szövege és karakterenkénti versszöveg-maszkja (1 = a vers szövegéhez tartozik)."""
+    parts = render_parts(chapter, fmt)
+    return "".join(t for t, _ in parts), [int(v) for t, v in parts for _ in t]
+
+
+def join_chapters(rendered: list[tuple[str, list[int]]]) -> tuple[str, list[int]]:
+    """A fejezeteket üres sor választja el egymástól (a közbeszúrt sortörés nem versszöveg)."""
+    text = "\n".join(t for t, _ in rendered)
+    mask: list[int] = []
+    for k, (_, m) in enumerate(rendered):
+        mask += ([0] if k else []) + m
+    assert len(mask) == len(text)
+    return text, mask
 
 
 def describe(name: str, text: str) -> collections.Counter:
@@ -208,13 +234,13 @@ def main() -> None:
             val_parts.append(render(ch, args.format))
         elif i in train_keep:
             train_parts.append(render(ch, args.format))
-    # A fejezeteket üres sor választja el egymástól.
-    train_text = "\n".join(train_parts)
-    val_text = "\n".join(val_parts)
+    train_text, _ = join_chapters(train_parts)
+    val_text, val_mask = join_chapters(val_parts)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "train.txt").write_text(train_text, encoding="utf-8")
     (out_dir / "val.txt").write_text(val_text, encoding="utf-8")
+    (out_dir / "val_verse_mask.bin").write_bytes(bytes(val_mask))
 
     val_chapters = [f"{chapters[i]['key'][0]} {chapters[i]['key'][1]}" for i in sorted(val_idx)]
     info = {
@@ -231,6 +257,7 @@ def main() -> None:
           f"tanító: {len(train_idx)} fejezet ({args.train_fraction:.0%})   → {out_dir.relative_to(ROOT)}")
     train_counts = describe("train", train_text)
     val_counts = describe("val", val_text)
+    print(f"  a validáció versszöveg-karakterei: {sum(val_mask):,} ({sum(val_mask) / len(val_text):.1%})")
     print(f"  arány: a validáció a teljes szöveg {len(val_text) / (len(train_text) + len(val_text)):.1%}-a")
 
     # Fontos ellenőrzés a karakterszintű tokenizáláshoz: ha a validációs halmazban olyan

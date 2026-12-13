@@ -6,6 +6,13 @@ egymást nem átfedő, block_size hosszú ablakokra vágjuk, és mindegyiken kis
 
 Egy ablakon belül az első karakter még szinte semmit nem lát a múltból, az utolsó a teljes
 kontextust. A pozíció szerinti loss megmutatja, meddig javul a jóslás a hosszabb előzménnyel.
+
+Csúszóablakos kiértékelés (evaluate_sliding): az ablakok block_size/8 lépésenként csúsznak, és minden
+ablakból csak a még nem mért utolsó karaktereket számoljuk. Így (az első ablakot kivéve) minden karakter
+legalább a kontextus 7/8-át látja előzményként – ez a „mennyire jó a modell, ha teljes előzménye van”
+mérőszáma, és ezzel vethetők össze a különböző kontextushosszú modellek (6. csoport).
+Versszöveg-maszkkal (val_verse_mask.bin) csak a versek szövegének karakterein mérünk: így az A, B és C
+forma ugyanazokon a karaktereken hasonlítható össze (8. csoport).
 """
 
 import json
@@ -16,7 +23,7 @@ import torch
 import torch.nn.functional as F
 
 from gaspar.checkpoint import load_model
-from gaspar.data import load_tokens
+from gaspar.data import data_dir, load_tokens
 
 
 @torch.no_grad()
@@ -51,6 +58,53 @@ def evaluate(model, data: torch.Tensor, device: str, temps=(1.0,), max_windows: 
     return {"loss": {t: totals[t] / count for t in temps}, "by_position": (by_position / n_windows).tolist()}
 
 
+@torch.no_grad()
+def evaluate_sliding(model, data: torch.Tensor, device: str, mask: torch.Tensor | None = None,
+                     stride: int | None = None, batch_size: int = 64) -> dict:
+    """Csúszóablakos loss: minden karaktert pontosan egyszer mérünk, (majdnem) teljes előzménnyel.
+
+    mask: bool tenzor a szöveg hosszában; ha megadjuk, a "masked" kulcs alatt a csak ott mért loss is szerepel.
+    Visszaadja: {"loss": ..., "masked": ... vagy None, "stride": ..., "min_context": ...}.
+    """
+    was_training = model.training
+    model.eval()
+    T = model.cfg.block_size
+    stride = stride or max(1, T // 8)
+    last = len(data) - 1  # a megjósolandó karakterek az 1..last pozíciókon vannak
+    # (ablak kezdete, az ablakon belül innentől mérünk) párok; az első ablakot teljesen mérjük.
+    windows, scored = [(0, 0)], T
+    while scored < last:
+        start = min(scored + stride, last) - T
+        windows.append((start, scored - start))
+        scored = start + T
+    total = total_mask = 0.0
+    count = count_mask = 0
+    cols = torch.arange(T)
+    for i in range(0, len(windows), batch_size):
+        batch = windows[i : i + batch_size]
+        x = torch.stack([data[s : s + T] for s, _ in batch]).to(device)
+        y = torch.stack([data[s + 1 : s + T + 1] for s, _ in batch]).to(device)
+        weight = torch.stack([cols >= j0 for _, j0 in batch])  # (B, T): melyik pozíciót mérjük
+        logits, _ = model(x)
+        loss = F.cross_entropy(logits.transpose(1, 2), y, reduction="none").cpu()  # (B, T)
+        total += loss[weight].sum().item()
+        count += int(weight.sum())
+        if mask is not None:
+            w = weight & torch.stack([mask[s + 1 : s + T + 1] for s, _ in batch])
+            total_mask += loss[w].sum().item()
+            count_mask += int(w.sum())
+    model.train(was_training)
+    assert count == last, (count, last)  # minden karaktert pontosan egyszer mértünk
+    return {"loss": total / count, "masked": total_mask / count_mask if mask is not None else None,
+            "stride": stride, "min_context": T - stride}
+
+
+def load_verse_mask(directory: str | None) -> torch.Tensor | None:
+    """A validációs szöveg versszöveg-maszkja, ha az adatmappában van ilyen (02_prepare.py írja)."""
+    path = data_dir(directory) / "val_verse_mask.bin"
+    return torch.frombuffer(bytearray(path.read_bytes()), dtype=torch.uint8).bool() if path.exists() else None
+
+
 def summarize_run(run_dir: Path, device: str, extra: dict | None = None) -> dict:
     """A futás legjobb checkpointjának pontos kiértékelése → run_dir/summary.json.
 
@@ -61,8 +115,13 @@ def summarize_run(run_dir: Path, device: str, extra: dict | None = None) -> dict
     # A futás a saját adatmappáján értékelődik (a régi checkpointokban nincs data_dir → data/prepared).
     # Kisebb tanítószövegnél a train-loss a saját, kisebb tanítószövegén mér: így a rés a túltanulást mutatja.
     directory = ckpt_args.get("data_dir")
-    val = evaluate(model, load_tokens("val", directory), device)
+    val_tokens = load_tokens("val", directory)
+    val = evaluate(model, val_tokens, device)
     train = evaluate(model, load_tokens("train", directory), device, max_windows=1600)
+    mask = load_verse_mask(directory)
+    if mask is not None and len(mask) != len(val_tokens):
+        raise SystemExit(f"A versszöveg-maszk hossza ({len(mask)}) eltér a val.bin-étől ({len(val_tokens)}).")
+    sliding = evaluate_sliding(model, val_tokens, device, mask=mask)
     log = [json.loads(line) for line in (run_dir / "log.jsonl").read_text().splitlines() if line.strip()]
     summary = {
         "name": run_dir.name,
@@ -76,9 +135,16 @@ def summarize_run(run_dir: Path, device: str, extra: dict | None = None) -> dict
         "train": train["loss"][1.0],
         "gap": val["loss"][1.0] - train["loss"][1.0],
         "minutes": log[-1]["minutes"] if log else None,
+        "val_sliding": sliding["loss"],
+        "val_verse": sliding["masked"],
+        "sliding_min_context": sliding["min_context"],
         "val_by_position": val["by_position"],
         "train_by_position": train["by_position"],
         **(extra or {}),
     }
+    # Újraösszesítéskor a korábbi, itt nem számolt mezők (pl. tanítási idő) megmaradnak.
+    path = run_dir / "summary.json"
+    if path.exists():
+        summary = {**json.loads(path.read_text(encoding="utf-8")), **summary}
     (run_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     return summary

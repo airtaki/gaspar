@@ -1,12 +1,14 @@
 """7. fázis: a kísérletek összesítése a pontos kiértékelés (summary.json) alapján.
 
   - táblázat: val loss a teljes validációs szövegen, train loss, rés, eltérés az alapmodelltől;
+    csúszóablakos val (teljes előzménnyel) és csak a versek szövegén mért val (az eltérés ezektől is);
   - zajszint: az azonos beállítású, csak a seedben eltérő futások szórása;
   - ábra: a loss a kontextuson belüli pozíció szerint (outputs/position_<címke>.png).
 
   uv run scripts/13_compare.py                    # minden kész kísérlet
   uv run scripts/13_compare.py --groups 0,3       # csak ezek a csoportok
   uv run scripts/13_compare.py --names gpt10m     # csak ezek a futások
+  uv run scripts/13_compare.py --refresh          # a régi futások újraértékelése az új mérőszámokkal
 """
 
 import argparse
@@ -17,7 +19,8 @@ import statistics
 import matplotlib.pyplot as plt
 
 from gaspar.checkpoint import CHECKPOINT_DIR
-from gaspar.data import ROOT
+from gaspar.data import ROOT, pick_device
+from gaspar.evaluate import summarize_run
 from gaspar.experiments import BASELINE, EXPERIMENTS, describe
 
 # Kategorikus színek rögzített sorrendben (színtévesztésre ellenőrzött paletta).
@@ -80,6 +83,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--groups", default=None)
     parser.add_argument("--names", nargs="+", default=None)
+    parser.add_argument("--refresh", action="store_true",
+                        help="a csúszóablakos/versszöveg-mérés nélküli futások újraértékelése (best.pt-ből)")
     args = parser.parse_args()
 
     if args.names:
@@ -87,19 +92,37 @@ def main() -> None:
     else:
         groups = None if args.groups is None else {int(g) for g in args.groups.split(",")}
         names = [n for g, n, _, _ in EXPERIMENTS if groups is None or g in groups]
+    if args.refresh:
+        device = pick_device("auto")
+        for name in names:
+            old = load(name)
+            if old and "val_sliding" not in old and (CHECKPOINT_DIR / name / "best.pt").exists():
+                print(f"Újraértékelés: {name}", flush=True)
+                summarize_run(CHECKPOINT_DIR / name, device)
     summaries = [s for s in map(load, names) if s]
     if not summaries:
         raise SystemExit("Nincs kész kísérlet (summary.json). Futtasd: uv run scripts/12_experiments.py")
     base = load(BASELINE)
 
-    print(f"{'futás':<12} {'cs.':>3}  {'változás':<28} {'param.':>7} {'leg. lépés':>10} {'val':>7} {'bit/kar.':>8} "
-          f"{'train':>7} {'rés':>6} {'Δ val':>7} {'perc':>5}")
+    def num(value, fmt=".4f"):
+        return "–" if value is None else format(value, fmt)
+
+    def delta(s, key):
+        if not base or s["name"] == BASELINE or s.get(key) is None or base.get(key) is None:
+            return ""
+        return f"{s[key] - base[key]:+.4f}"
+
+    # val: nem átfedő ablakok (átlagosan fél kontextus); csúszó: minden karakter ≥ 7/8 kontextussal;
+    # vers: csúszóablakos, csak a versek szövegén (a különböző adatformák így összevethetők).
+    print(f"{'futás':<10} {'cs.':>3}  {'változás':<24} {'param.':>6} {'leg.l.':>6} {'val':>7} {'train':>6} "
+          f"{'rés':>6} {'Δ val':>7} {'csúszó':>7} {'Δ csúszó':>8} {'vers':>7} {'Δ vers':>7} {'perc':>5}")
     for s in summaries:
         group, label = describe(s["name"])
-        delta = f"{s['val'] - base['val']:+.4f}" if base and s["name"] != BASELINE else ""
         minutes = s.get("train_minutes") or s.get("minutes") or float("nan")
-        print(f"{s['name']:<12} {group:>3}  {label[:28]:<28} {s['params'] / 1e6:>6.1f}M {s['best_step']:>10} "
-              f"{s['val']:>7.4f} {s['val_bits']:>8.3f} {s['train']:>7.4f} {s['gap']:>6.3f} {delta:>7} {minutes:>5.1f}")
+        print(f"{s['name']:<10} {group:>3}  {label[:24]:<24} {s['params'] / 1e6:>5.1f}M {s['best_step']:>6} "
+              f"{s['val']:>7.4f} {s['train']:>6.3f} {s['gap']:>6.3f} {delta(s, 'val'):>7} "
+              f"{num(s.get('val_sliding')):>7} {delta(s, 'val_sliding'):>8} "
+              f"{num(s.get('val_verse')):>7} {delta(s, 'val_verse'):>7} {minutes:>5.1f}")
 
     seeds = [load(n) for n in (BASELINE, "seed1", "seed2")]
     seeds = [s for s in seeds if s]

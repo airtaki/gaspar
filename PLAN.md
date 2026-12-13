@@ -31,7 +31,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 4 | Self-attention lépésről lépésre → transformer blokk | ✅ kész |
 | 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ✅ kész |
 | 6 | Generálás: temperature, top-k, top-p, kezdőszöveg; mérések | ✅ kész |
-| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | 🔄 folyamatban (7a, 1–5. csoport kész; 6–10. hátra) |
+| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | 🔄 folyamatban (7a, 1–9. csoport kész; 10. hátra) |
 | 8 | *(opcionális)* Saját BPE-tokenizáló (512/1024/2048-es szótár), összevetés bit/karakterben; bővítés: BPE-dropout | ⏳ |
 | 9 | *(opcionális)* Generálás TypeScriptben, böngészőben | ⏳ |
 
@@ -282,6 +282,55 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
     alapmodell marad az összehasonlítási alap; a „legjobb recept” jelöltje bővül: mély modell + dropout 0,1
     + hosszabb tanítás – ennek a túltanulását érdemes majd figyelni.
 
+- **6–9. csoport – 2. kör** (`uv run scripts/13_compare.py --groups 0,6,7,8,9`; ábra: `outputs/position_groups06789.png`).
+  Két új mérőszám, mindkettő a régi futásokra is visszamérve (`13_compare.py --refresh`):
+  - **csúszóablakos loss** (`val_sliding`): az ablak a kontextus 1/8-ával lép, így minden karakter legalább
+    7/8 kontextust lát előzményként (T = 256-nál ≥ 224 karaktert). Ez azt méri, mire képes a modell, ha
+    mindig van elég előzmény – a különböző kontextushosszú modellek csak így vethetők össze. Az alapmodell
+    így **0,972** (1,40 bit/karakter): a pontos kiértékelésben a karakterek átlagosan csak fél kontextust láttak.
+  - **verszöveg-loss** (`val_verse`): csak a versek szövegének karakterein (a fejléc, a versszám és a
+    sortörés kimarad; a B formában a karakterek 3,9%-a). A három formában betűre ugyanaz a 391 469 karakter,
+    ezért az A/B/C formák csak ezen hasonlíthatók össze.
+
+  A Δ itt a 3 seed átlagához mérve (zaj: szórás 0,0008 / 0,0011 / 0,0012, terjedelem kb. 0,002):
+
+  | futás | változás | leg. lépés | val | Δ val | csúszó | Δ csúszó | vers | Δ vers | rés | ms/lépés |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | gpt10m | alapmodell (T = 256, 64 × 256) | 5000 | 1,0210 | | 0,9718 | | 1,0036 | | 0,132 | 146 |
+  | ctx128 | kontextus 128 (128 × 128) | 5000 | 1,0631 | +0,041 | 1,0011 | **+0,028** | 1,0195 | +0,015 | 0,133 | 132 |
+  | ctx512 | kontextus 512 (32 × 512) | 4750 | 1,0055 | −0,016 | 0,9739 | **+0,001** | 1,0064 | +0,001 | 0,115 | 169 |
+  | gelu | GELU a ReLU helyett | 5000 | 1,0158 | −0,006 | 0,9664 | **−0,007** | 0,9980 | −0,007 | 0,157 | 146 |
+  | tied | súlymegosztás | 5000 | 1,0212 | −0,001 | 0,9724 | −0,001 | 1,0041 | −0,001 | 0,133 | 146 |
+  | formatA | A forma (versek, számok nélkül) | 5000 | 1,0323 | (más szöveg) | 0,9950 | (más szöveg) | 0,9999 | **−0,005** | 0,141 | 146 |
+  | formatC | C forma (fejezet = egy sor) | 5000 | 1,0309 | (más szöveg) | 0,9934 | (más szöveg) | 1,0006 | **−0,004** | 0,142 | 146 |
+  | bf16 | bfloat16 vegyes pontosság | 5000 | 1,0210 | −0,001 | 0,9714 | −0,002 | 1,0032 | −0,002 | 0,132 | **89** |
+
+  - **Várakozás és valóság:**
+    - *ctx128: +0,01–0,02* → **+0,028**: rosszabb a vártnál. Rövid előzménynél (1–31. pozíció) jobb, mint az
+      alapmodell – ott négyszer annyi tanítópéldát kap egy lépésben –, de a 64–127. pozíción már rosszabb
+      (1,005 vs 0,993), és 128 fölé nem lát.
+    - *ctx512: legfeljebb −0,01* → **+0,001, vagyis semmi**. A pontos val (−0,016) csak azért jobb, mert ott
+      több karakter lát hosszú előzményt – ezért kellett a csúszóablakos mérés. Pozíciónként: a 256–511.
+      pozíción 0,973, ez jobb, mint amit az alapmodell bárhol elér (0,982) – a 256 karakteren túli előzmény
+      tehát *segít*. Csakhogy azonos pozíción az 512-es modell rosszabb (128–255.: 0,989 vs 0,982), mert
+      lépésenként fele annyi sorozatból tanul. A kettő kioltja egymást. Ennél a modellnél és adatnál a 256 elég.
+    - *GELU ±0,005* → **−0,006 / −0,007**, mindhárom mércén egyformán, kb. 3× a zaj terjedelme: kicsi, de
+      valódi nyereség. A rés is nagyobb (0,157): a GELU-s modell jobban illeszkedik – a tanítószövegre is.
+    - *Súlymegosztás ~0* → **−0,001**: zaj. 90 tokenes szótárnál 34 560 paraméter (0,3%) – lényegtelen.
+    - *Forma ±0,01, C talán hajszállal jobb* → az A és a C **egyaránt kb. −0,005** a verseken, egymástól
+      nem különböznek. Két lehetséges ok: (1) a B forma tanítószövegének 3,9%-a szerkezet, az A/C-é 0,8%,
+      tehát ugyanannyi lépés alatt kb. 3%-kal több verszöveget látnak; (2) nem kell kapacitást a fejlécekre
+      és a számokra költeni. A kettőt ez a kísérlet nem választja szét. A B szerkezete tehát kb. 0,005-be kerül.
+    - *bfloat16: kicsi vagy semmi gyorsulás, loss ±0,005* → **1,64× gyorsabb** (146 → 89 ms/lépés,
+      12,2 → 7,4 perc), a loss gyakorlatilag azonos (−0,001 / −0,002). Itt tévedtem: a Mac GPU-ja a
+      bfloat16-ot jól kezeli. Ez a legnagyobb gyakorlati nyereség a 2. körben.
+  - **A C formájú modell folyó szöveget ír** (T = 0,8): *„És monda Isten: Vétkeztem, szerezz ilyen
+    városomra. Az Emoreusok királyával pedig monda: Menj el…”* – versszám és sortörés nélkül. Ugyanez
+    elérhető az alapmodellel is, tanítás nélkül: `10_generate.py --plain` elrejti a versszámokat és a
+    fejléceket (a modell ugyanúgy generálja őket, csak nem látszanak).
+  - **Következtetés a 10. csoporthoz:** marad a 256-os kontextus és a B forma; a GELU és a bfloat16
+    bekerül; a súlymegosztás nem számít. A bfloat16-tal a mély modell 10 000 lépése is elfér kb. fél órában.
+
 ### Loss-létra (validáció, karakterszint, B forma)
 
 | Modell | Val loss (nat/karakter) | bit/karakter | Paraméterek |
@@ -301,6 +350,9 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | GPT 10M, pontos kiértékelés (7a) | 1,021 | 1,47 | 10 808 154 |
 | GPT 10M, 10 000 lépés (7. fázis, 2. csoport) | **0,999** | **1,44** | 10 808 154 |
 | GPT 21M, 12 réteg (7. fázis, 4. csoport) | 1,001 | 1,44 | 21 448 026 |
+| *Csúszóablakos mérce (≥ 224 kar. előzmény):* GPT 10M alapmodell | 0,972 | 1,40 | 10 808 154 |
+| *Csúszóablakos:* GPT 10M, GELU (7. fázis, 7. csoport) | 0,966 | 1,39 | 10 808 154 |
+| *Csúszóablakos:* GPT 10M, 10 000 lépés | **0,950** | **1,37** | 10 808 154 |
 
 ### 8. fázis – ötletek
 - **Négy tokenizáló összevetése ugyanazzal a modellel, bit/karakterben** – egyre nagyobb egységek:
@@ -362,4 +414,8 @@ uv run scripts/11_sampling_analysis.py --name gpt10m          # kalibráció, be
 uv run scripts/12_experiments.py --list                       # a 7. fázis kísérletei és állapotuk
 uv run scripts/12_experiments.py --groups 1,2,3               # futtatás egymás után (háttérben is futtatható)
 uv run scripts/13_compare.py --groups 0,1,2,3                 # táblázat, zajszint, pozíció szerinti loss
+uv run scripts/13_compare.py --groups 0,6,7,8,9 --refresh     # a régi futások újramérése az új mércékkel
+uv run scripts/02_prepare.py --format C --out-dir data/formatC   # + 03_tokenize.py --data-dir … --vocab-from data/prepared/vocab.json
+uv run scripts/08_train.py --name x --activation gelu --dtype bfloat16   # --tie-weights, --data-dir, --block-size
+uv run scripts/10_generate.py --name gpt10m --plain           # folyó szöveg, versszámok és fejlécek nélkül
 ```

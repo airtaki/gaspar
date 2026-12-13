@@ -7,6 +7,7 @@ Ami újdonság a 4. fázishoz képest:
   - gradiens-vágás
   - checkpoint: best.pt (a legjobb val loss), last.pt (folytatáshoz, optimalizálóval együtt)
   - napló (log.jsonl) – a görbéket a 09_plot_loss.py rajzolja ki
+  - kísérleti kapcsolók (7. fázis): --activation gelu, --tie-weights, --dtype bfloat16
 
 Három különleges mód:
   --check-attention   a beépített és a kézzel írt figyelem összevetése (egyezés + sebesség), majd kilép
@@ -132,6 +133,8 @@ def main() -> None:
     p.add_argument("--block-size", type=int, default=256)
     p.add_argument("--dropout", type=float, default=0.2)
     p.add_argument("--attention", choices=["sdpa", "manual"], default="sdpa")
+    p.add_argument("--activation", choices=["relu", "gelu"], default="relu")
+    p.add_argument("--tie-weights", action="store_true", help="közös mátrix a token-beágyazásnak és a kimenetnek")
     # tanítás
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--max-steps", type=int, default=5000)
@@ -142,6 +145,9 @@ def main() -> None:
     p.add_argument("--beta2", type=float, default=0.99,
                    help="AdamW β2; kis adagoknál a 0,99 kevésbé zajos, mint az alapértelmezett 0,999")
     p.add_argument("--grad-clip", type=float, default=1.0, help="0 = kikapcsolva")
+    p.add_argument("--dtype", choices=["float32", "bfloat16"], default="float32",
+                   help="a tanítólépés számítási pontossága (vegyes pontosság, autocast); "
+                        "a súlyok és a kiértékelés mindig float32")
     p.add_argument("--eval-interval", type=int, default=250)
     p.add_argument("--eval-iters", type=int, default=100)
     # különleges módok
@@ -157,7 +163,8 @@ def main() -> None:
     out_dir = CHECKPOINT_DIR / args.name
 
     cfg = GPTConfig(vocab_size=tok.vocab_size, block_size=args.block_size, n_layer=args.n_layer,
-                    n_head=args.n_head, n_embd=args.n_embd, dropout=args.dropout, attention=args.attention)
+                    n_head=args.n_head, n_embd=args.n_embd, dropout=args.dropout, attention=args.attention,
+                    activation=args.activation, tie_weights=args.tie_weights)
 
     if args.check_attention:
         return check_attention(cfg, args, data, device)
@@ -231,7 +238,11 @@ def main() -> None:
             break
 
         x, y = get_batch(data["train"], args.batch_size, args.block_size, device)
-        _, loss = model(x, y)
+        # Vegyes pontosság: a mátrixszorzások bfloat16-ban futnak (gyorsabb, fele memória), a súlyok és a
+        # gradiensek float32-ben maradnak. A bfloat16-nak ugyanakkora a számtartománya, mint a float32-nek,
+        # csak kevesebb az értékes jegye (~3 tizedesjegy), ezért nem kell hozzá loss-skálázás.
+        with torch.autocast(device_type=device.split(":")[0], dtype=torch.bfloat16, enabled=args.dtype == "bfloat16"):
+            _, loss = model(x, y)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         if args.grad_clip > 0:

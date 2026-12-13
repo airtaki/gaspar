@@ -33,7 +33,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 6 | Generálás: temperature, top-k, top-p, kezdőszöveg; mérések | ✅ kész |
 | 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | ✅ kész (7a, 1–10. csoport) |
 | 8 | Tokenizálók: ábécé, szótag, saját BPE (512/1024/2048), összevetés bit/karakterben; BPE-dropout | ✅ kész (8a, 8b) |
-| 9 | Generálás TypeScriptben, böngészőben: saját forward, KV-cache, felület | 🔄 folyamatban (9a kész) |
+| 9 | Generálás TypeScriptben, böngészőben: saját forward, KV-cache, felület | ✅ kész (9a, 9b) |
 
 ## Döntések
 
@@ -544,6 +544,26 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
   - Sebesség: egy 64 tokenes előre-számítás ~0,4 s (≈ 3,4 GFLOP/s egy szálon). KV-cache nélkül minden új
     tokennél az egész eddigi szöveget újraszámoljuk – ezt javítja a 9b.
 
+- **9b – KV-cache, mintavétel, böngészős felület** (`npm --prefix web run dev` → http://localhost:5173).
+  - **KV-cache** (`web/src/model.ts`, `forwardCached`): a korábbi tokenek kulcs- és értékvektorai (K, V)
+    nem változnak, ezért rétegenként eltároljuk őket, és új tokennél csak egyetlen sort számolunk végig.
+    A logitok bitre azonosak a gyorsítótár nélküli számításéval; a sebesség Node-ban **3,6–4,7 → 129–146
+    token/s** (~35×), a böngészőben ~65 token/s (a rajzolással együtt).
+  - **A 256-os ablakon túl** (`web/src/generate.ts`): a pozíció-beágyazás miatt az ablak csúszásakor minden
+    tárolt K, V érvényét veszti. A Python minden tokennél elölről számolja az utolsó 256-ot (pontos, lassú);
+    itt betelt ablaknál csak az utolsó 128 tokent tartjuk meg, és arra építjük újra a gyorsítótárat. A modell
+    így 128–256 tokennyi előzményt lát – a 7. fázis szerint 128 után az előzmény már alig javít.
+  - **Mintavétel** (`web/src/sampling.ts`): temperature → top-k → top-p, ugyanúgy, mint a Pythonban, és
+    egy seedelhető véletlenszám-generátor (mulberry32). A húzások a PyTorch-éval nem egyeznek (más generátor),
+    ezért az egyezést T = 0-nál ellenőrizzük.
+  - **Felület** (`web/index.html`, `web/src/main.ts`): modellválasztó (`web/public/models/index.json`),
+    kezdőszöveg, csúszkák (temperature, top-k, top-p, hossz), seed, folyó szöveg mód (a `--plain` megfelelője),
+    tokenhatárok színezése (BPE-nél látszik, mekkora egységekben ír a modell), és a „Mit lát a modell?”
+    panel: lépésenként a 10 legvalószínűbb jelölt (T = 1-nél és a húzáskor), a bizonytalanság bitben és a
+    kihúzott token. A számolás a fő szálon fut, minden token után visszaadva a vezérlést a böngészőnek.
+  - **Tesztek:** 13 teszt (`cd web && npm test`): logitok, mohó generálás gyorsítótárral és anélkül,
+    600 token a 256-os ablakon túl, tokenizálás, mintavétel. Típusellenőrzés: `npm --prefix web run typecheck`.
+
 ### Futtatás
 
 ```bash
@@ -573,4 +593,5 @@ uv run scripts/10_generate.py --name gpt10m --plain           # folyó szöveg, 
 uv run scripts/14_tokenizers.py | tee outputs/tokenizers.log   # 8a: ábécé, szótag, BPE; → data/tok_<név>/
 uv run scripts/15_export_web.py --name steps10k               # 9a: export a böngészős változathoz → web/public/models/
 cd web && npm test                                           # 9a: a TS-modell és -tokenizáló összevetése a PyTorch-csal
+npm --prefix web run dev                                     # 9b: böngészős felület → http://localhost:5173
 ```

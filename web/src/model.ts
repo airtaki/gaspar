@@ -36,6 +36,23 @@ export interface Manifest {
   val_sliding_char?: number;
 }
 
+/** A figyelem gyorsítótára (KV-cache): rétegenként a kulcs- és értékvektorok, pozíciónként egy sor. */
+export class KVCache {
+  readonly k: Float32Array[];
+  readonly v: Float32Array[];
+  length = 0; // hány pozíció van már benne
+
+  constructor(cfg: GPTConfig) {
+    const size = cfg.block_size * cfg.n_embd;
+    this.k = Array.from({ length: cfg.n_layer }, () => new Float32Array(size));
+    this.v = Array.from({ length: cfg.n_layer }, () => new Float32Array(size));
+  }
+
+  reset(): void {
+    this.length = 0;
+  }
+}
+
 export class GPT {
   readonly cfg: GPTConfig;
   private readonly w = new Map<string, Float32Array>();
@@ -59,30 +76,42 @@ export class GPT {
   }
 
   /** A logitok a bemenet minden pozíciójára ([T × V]), vagy – alapból – csak az utolsóra ([V]).
-   *  A bemenetből legfeljebb az utolsó block_size tokent használja, mint a Python next_token_logits. */
+   *  A bemenetből legfeljebb az utolsó block_size tokent használja, mint a Python next_token_logits.
+   *  Ez a „nyers” változat: mindent elölről számol (egy üres gyorsítótárral). */
   forward(ids: number[], allPositions = false): Float32Array {
-    const { block_size, n_embd: C, n_layer, n_head, vocab_size: V } = this.cfg;
-    const ctx = ids.slice(-block_size);
-    const T = ctx.length;
+    return this.forwardCached(ids.slice(-this.cfg.block_size), new KVCache(this.cfg), allPositions);
+  }
+
+  /** Előre-számítás KV-cache-sel: a newIds tokenek a gyorsítótárban már ott lévők UTÁN következnek
+   *  (a cache.length, cache.length + 1, … pozíciókon). A figyelem kulcsai és értékei (K, V) a korábbi
+   *  tokenekre nem változnak – a jövő nem hat vissza a múltra –, ezért elég egyszer kiszámolni őket.
+   *  Új tokennél így csak egyetlen sort számolunk végig a hálón, nem a teljes eddigi szöveget. */
+  forwardCached(newIds: number[], cache: KVCache, allPositions = false): Float32Array {
+    const { block_size, n_embd: C, n_layer, vocab_size: V } = this.cfg;
+    const T = newIds.length;
+    const start = cache.length;
+    if (T === 0) throw new Error("nincs új token");
+    if (start + T > block_size) throw new Error(`a kontextus (${start + T}) hosszabb, mint ${block_size}`);
 
     // 1. Token- és pozíció-beágyazás: két sor kikeresése és összeadása.
     const tokEmb = this.get("token_embedding_table.weight");
     const posEmb = this.get("position_embedding_table.weight");
     const x = new Float32Array(T * C);
     for (let t = 0; t < T; t++) {
-      const id = ctx[t];
+      const id = newIds[t];
       if (id < 0 || id >= V) throw new Error(`érvénytelen token: ${id}`);
-      for (let i = 0; i < C; i++) x[t * C + i] = tokEmb[id * C + i] + posEmb[t * C + i];
+      for (let i = 0; i < C; i++) x[t * C + i] = tokEmb[id * C + i] + posEmb[(start + t) * C + i];
     }
 
     // 2. A blokkok.
     for (let l = 0; l < n_layer; l++) {
       const p = `blocks.${l}.`;
       const h1 = layerNorm(x, T, C, this.get(p + "ln1.weight"), this.get(p + "ln1.bias"));
-      addInPlace(x, this.attention(h1, T, p));
+      addInPlace(x, this.attention(h1, T, p, cache.k[l], cache.v[l], start));
       const h2 = layerNorm(x, T, C, this.get(p + "ln2.weight"), this.get(p + "ln2.bias"));
       addInPlace(x, this.feedForward(h2, T, p));
     }
+    cache.length = start + T;
 
     // 3. Záró LayerNorm és kimeneti réteg – ha csak a következő token kell, elég az utolsó sorra.
     const rows = allPositions ? x : x.subarray((T - 1) * C);
@@ -91,33 +120,40 @@ export class GPT {
     return linear(h, n, C, this.get("lm_head.weight"), V, this.get("lm_head.bias"));
   }
 
-  /** Többfejes, oksági (csak a múltra figyelő) önfigyelem. */
-  private attention(h: Float32Array, T: number, p: string): Float32Array {
+  /** Többfejes, oksági (csak a múltra figyelő) önfigyelem. Az új tokenek kulcsa és értéke bekerül a
+   *  gyorsítótárba (K, V: [block_size × C], soronként egy pozíció), a kérdésük pedig a gyorsítótár
+   *  összes addigi sorára figyel – a saját pozíciójáig, a jövőre nem. */
+  private attention(
+    h: Float32Array, T: number, p: string, K: Float32Array, Vc: Float32Array, start: number,
+  ): Float32Array {
     const { n_embd: C, n_head } = this.cfg;
     const hs = C / n_head;
     const scale = 1 / Math.sqrt(hs);
     // Egyetlen mátrixszorzás adja mindhárom vektort: egy sor = [q (C) | k (C) | v (C)],
     // és ezeken belül a h. fej a h·hs … (h+1)·hs oszlopokban van.
     const qkv = linear(h, T, C, this.get(p + "attn.qkv.weight"), 3 * C);
+    for (let t = 0; t < T; t++) {
+      K.set(qkv.subarray(t * 3 * C + C, t * 3 * C + 2 * C), (start + t) * C);
+      Vc.set(qkv.subarray(t * 3 * C + 2 * C, t * 3 * C + 3 * C), (start + t) * C);
+    }
     const y = new Float32Array(T * C);
-    const scores = new Float64Array(T);
+    const scores = new Float64Array(start + T);
     for (let head = 0; head < n_head; head++) {
-      const qo = head * hs;
-      const ko = C + head * hs;
-      const vo = 2 * C + head * hs;
+      const ho = head * hs;
       for (let t = 0; t < T; t++) {
-        // Pontszám a t. pozíció kérdése és az s ≤ t pozíciók kulcsa között; a jövő (s > t) kimarad.
-        for (let s = 0; s <= t; s++) {
+        const pos = start + t;
+        // Pontszám a pos. pozíció kérdése és az s ≤ pos pozíciók kulcsa között; a jövő (s > pos) kimarad.
+        for (let s = 0; s <= pos; s++) {
           let dot = 0;
-          for (let i = 0; i < hs; i++) dot += qkv[t * 3 * C + qo + i] * qkv[s * 3 * C + ko + i];
+          for (let i = 0; i < hs; i++) dot += qkv[t * 3 * C + ho + i] * K[s * C + ho + i];
           scores[s] = dot * scale;
         }
-        softmaxInPlace(scores, 0, t + 1);
+        softmaxInPlace(scores, 0, pos + 1);
         // A kimenet az értékvektorok súlyozott átlaga.
         for (let i = 0; i < hs; i++) {
           let acc = 0;
-          for (let s = 0; s <= t; s++) acc += scores[s] * qkv[s * 3 * C + vo + i];
-          y[t * C + head * hs + i] = acc;
+          for (let s = 0; s <= pos; s++) acc += scores[s] * Vc[s * C + ho + i];
+          y[t * C + ho + i] = acc;
         }
       }
     }

@@ -4,6 +4,14 @@
   "description": "A Gaspar modell böngészős változata (9. fázis): a GPT előre-számítása TypeScriptben, könyvtár nélkül.",
   "type": "module",
   "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p . && vite build",
+    "typecheck": "tsc --noEmit -p .",
     "test": "node --test test/"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
   }
 }

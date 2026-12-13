@@ -1,0 +1,101 @@
+:root {
+  --bg: #fbfaf7;
+  --panel: #ffffff;
+  --text: #24221f;
+  --muted: #6b665e;
+  --border: #e3dfd7;
+  --accent: #8a5a1c;
+  --bar: #c99a5b;
+  --token-a: #efdfc2;
+  --token-b: #d5e8dc;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1b19;
+    --panel: #262522;
+    --text: #ece8e1;
+    --muted: #a39d93;
+    --border: #3a3834;
+    --accent: #e0b46e;
+    --bar: #9c7640;
+    --token-a: #3a3226;
+    --token-b: #26362d;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+header { padding: 20px 28px 4px; }
+header h1 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 28px; color: var(--accent); }
+header p { margin: 4px 0 0; color: var(--muted); max-width: 70ch; }
+main {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 20px;
+  padding: 16px 28px 28px;
+  align-items: start;
+}
+@media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+.controls, .output, .explain {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+}
+.controls label { display: block; margin: 10px 0 2px; font-weight: 600; font-size: 13px; }
+.controls label output { float: right; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.controls .check { font-weight: 400; }
+.controls select, .controls textarea, .controls input[type="number"] {
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.controls input[type="range"] { width: 100%; accent-color: var(--accent); }
+.row { display: flex; gap: 8px; align-items: end; margin-top: 12px; }
+.grow { flex: 1; }
+.row label { margin: 0; }
+button {
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+button:disabled { opacity: 0.5; cursor: default; }
+.muted, .hint { color: var(--muted); font-size: 13px; margin: 4px 0; }
+.hint { font-size: 12px; }
+.output-area { display: grid; gap: 20px; }
+.output {
+  min-height: 320px;
+  font: 18px/1.7 Georgia, "Times New Roman", serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.output .prompt { color: var(--muted); }
+.output .t0 { background: var(--token-a); border-radius: 3px; }
+.output .t1 { background: var(--token-b); border-radius: 3px; }
+.output .cursor { display: inline-block; width: 0.5ch; background: var(--accent); animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.explain h2 { margin: 0 0 4px; font-size: 15px; }
+table { border-collapse: collapse; width: 100%; margin-top: 8px; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 2px 8px; }
+td { padding: 3px 8px; border-top: 1px solid var(--border); }
+td.tok { font-family: ui-monospace, Menlo, monospace; white-space: pre; }
+.num { text-align: right; width: 90px; }
+td.bar { width: 45%; }
+td.bar span { display: block; height: 10px; border-radius: 0 4px 4px 0; background: var(--bar); min-width: 1px; }
+tr.chosen td { font-weight: 700; }
+tr.chosen td.tok::after { content: "  ← kihúzva"; font-weight: 400; color: var(--accent); }

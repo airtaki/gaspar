@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="hu">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Gaspar – GPT a Károli-Biblián</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Gaspar</h1>
+      <p>Egy kis GPT, amelyet nulláról tanítottunk a Károli-Biblia 1908-as szövegén. A böngésződ számolja,
+        TypeScriptben, könyvtár nélkül.</p>
+    </header>
+
+    <main>
+      <section class="controls" aria-label="Beállítások">
+        <label>Modell
+          <select id="model"></select>
+        </label>
+        <p id="model-info" class="muted"></p>
+
+        <label>Kezdőszöveg
+          <textarea id="prompt" rows="3">És monda Isten:</textarea>
+        </label>
+
+        <label>Temperature <output id="temperature-out"></output>
+          <input id="temperature" type="range" min="0" max="2" step="0.05" value="0.8" />
+        </label>
+        <p class="hint">0 = mindig a legvalószínűbb; 1 = a modell saját eloszlása; nagyobb = merészebb.</p>
+
+        <label>Top-k <output id="topk-out"></output>
+          <input id="topk" type="range" min="0" max="50" step="1" value="0" />
+        </label>
+        <label>Top-p <output id="topp-out"></output>
+          <input id="topp" type="range" min="0.5" max="1" step="0.01" value="1" />
+        </label>
+        <label>Hossz (token) <output id="length-out"></output>
+          <input id="length" type="range" min="50" max="2000" step="50" value="400" />
+        </label>
+
+        <div class="row">
+          <label class="grow">Seed <input id="seed" type="number" value="1908" /></label>
+          <button id="dice" type="button" title="Véletlen seed">🎲</button>
+        </div>
+        <label class="check"><input id="plain" type="checkbox" /> Folyó szöveg (versszámok nélkül)</label>
+        <label class="check"><input id="show-tokens" type="checkbox" /> Tokenhatárok mutatása</label>
+
+        <div class="row">
+          <button id="start" type="button" class="primary">Indítás</button>
+          <button id="stop" type="button" disabled>Leállítás</button>
+        </div>
+        <p id="stats" class="muted" aria-live="polite"></p>
+      </section>
+
+      <section class="output-area" aria-label="Generált szöveg">
+        <div id="output" class="output"></div>
+        <section class="explain" aria-label="Mit lát a modell?">
+          <h2>Mit lát a modell?</h2>
+          <p class="muted" id="explain-head">Indítás után itt látszik a legutóbbi lépés: a legvalószínűbb jelöltek,
+            és melyiket húzta ki a modell.</p>
+          <table id="candidates">
+            <thead><tr><th>jelölt</th><th class="num">p (T = 1)</th><th class="num">p (húzás)</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </section>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

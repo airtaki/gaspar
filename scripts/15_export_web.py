@@ -7,6 +7,8 @@ Mit csinál?
     test.json         – próbaadatok a TypeScript-változat ellenőrzéséhez (lásd lent)
     test_logits.bin   – a PyTorch által számolt logitok a próbabemenetre (float32)
 
+A web/public/models/index.json az összes exportált modell listája (a felület modellválasztójához).
+
 Az ellenőrzés (web/test/): a TypeScript-modellnek ugyanarra a bemenetre ugyanazokat a logitokat kell adnia
 (kerekítési eltéréssel), és mohó dekódolással (T = 0, mindig a legvalószínűbb token) ugyanazt a szöveget
 kell generálnia, mint a Pythonnak. A tokenizálót a modell saját validációs adatán (val.txt ↔ val.bin) ellenőrizzük.
@@ -97,6 +99,14 @@ def main() -> None:
         "val_dtype": data_meta(directory).get("token_dtype", "uint8"),
     }
     (out / "test.json").write_text(json.dumps(test, ensure_ascii=False), encoding="utf-8")
+
+    # A böngészős felület modellválasztója ebből a listából dolgozik.
+    index = []
+    for path in sorted(OUT_DIR.glob("*/manifest.json")):
+        m = json.loads(path.read_text(encoding="utf-8"))
+        index.append({"name": m["name"], "tokenizer": m["tokenizer"]["type"], "vocab_size": m["config"]["vocab_size"],
+                      "params": m["params"], "val_sliding_char": m.get("val_sliding_char")})
+    (OUT_DIR / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
 
     size = (out / "weights.bin").stat().st_size
     print(f"{args.name}: {model.num_params():,} paraméter, {tok.type} tokenizáló ({tok.vocab_size} token)")

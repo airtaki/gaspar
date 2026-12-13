@@ -144,10 +144,70 @@ class GPT(nn.Module):
         return torch.optim.AdamW(groups, lr=lr, betas=betas)
 
     @torch.no_grad()
-    def generate(self, idx: torch.Tensor, max_new_tokens: int, generator=None) -> torch.Tensor:
+    def next_token_logits(self, idx: torch.Tensor) -> torch.Tensor:
+        """A következő token logitjai (B, V). A kontextusból csak az utolsó block_size tokent látja."""
+        logits, _ = self(idx[:, -self.cfg.block_size :])
+        return logits[:, -1, :]
+
+    @torch.no_grad()
+    def generate_stream(
+        self,
+        idx: torch.Tensor,
+        max_new_tokens: int,
+        temperature: float = 1.0,
+        top_k: int | None = None,
+        top_p: float | None = None,
+        generator: torch.Generator | None = None,
+    ):
+        """Tokenenként generál, és minden új tokent azonnal visszaad (yield), hogy ki lehessen írni.
+
+        A húzás a CPU-n történik, a CPU-s véletlenszám-generátorral: így ugyanaz a seed
+        minden eszközön ugyanazt a szöveget adja.
+        """
         for _ in range(max_new_tokens):
-            logits, _ = self(idx[:, -self.cfg.block_size :])
-            probs = F.softmax(logits[:, -1, :], dim=-1)
+            logits = self.next_token_logits(idx)
+            probs = sampling_probs(logits, temperature, top_k, top_p)
             idx_next = torch.multinomial(probs.cpu(), num_samples=1, generator=generator).to(idx.device)
             idx = torch.cat((idx, idx_next), dim=1)
-        return idx
+            yield idx_next
+
+    def generate(self, idx: torch.Tensor, max_new_tokens: int, **sampling) -> torch.Tensor:
+        """A kontextus és az utána generált tokenek együtt, (B, T + max_new_tokens) alakban."""
+        new = list(self.generate_stream(idx, max_new_tokens, **sampling))
+        return torch.cat([idx, *new], dim=1) if new else idx
+
+
+def sampling_probs(
+    logits: torch.Tensor,
+    temperature: float = 1.0,
+    top_k: int | None = None,
+    top_p: float | None = None,
+) -> torch.Tensor:
+    """A logitokból a húzáshoz használt valószínűségek. Sorrend: temperature → top-k → top-p.
+
+    temperature: a logitokat elosztjuk vele. 1 = a modell saját eloszlása, < 1 élesebb,
+                 > 1 laposabb, 0 = mindig a legvalószínűbb token (mohó dekódolás).
+    top_k:       csak a k legvalószínűbb token maradhat.
+    top_p:       csak a legvalószínűbb tokenek maradnak, amíg együttes valószínűségük el nem éri p-t.
+    """
+    if temperature < 0:
+        raise ValueError("a temperature nem lehet negatív")
+    if temperature == 0:
+        # A határeset: minden valószínűség a legnagyobb logitú tokené.
+        return F.one_hot(logits.argmax(dim=-1), logits.size(-1)).to(logits.dtype)
+
+    logits = logits / temperature
+    if top_k is not None and top_k < logits.size(-1):
+        kth = torch.topk(logits, top_k, dim=-1).values[:, [-1]]  # a k-adik legnagyobb logit
+        logits = logits.masked_fill(logits < kth, float("-inf"))
+    probs = F.softmax(logits, dim=-1)
+
+    if top_p is not None and top_p < 1.0:
+        sorted_probs, sorted_idx = probs.sort(dim=-1, descending=True)
+        # Egy token kiesik, ha az előtte lévők már együtt elérték a p-t.
+        # (A legvalószínűbb token így mindig bent marad.)
+        before = sorted_probs.cumsum(dim=-1) - sorted_probs
+        sorted_probs = sorted_probs.masked_fill(before >= top_p, 0.0)
+        probs = torch.zeros_like(probs).scatter(-1, sorted_idx, sorted_probs)
+        probs = probs / probs.sum(dim=-1, keepdim=True)
+    return probs

@@ -28,6 +28,7 @@ from dataclasses import asdict
 
 import torch
 
+from gaspar.checkpoint import load_model
 from gaspar.data import ROOT, get_batch, load_tokenizer, load_tokens, pick_device
 from gaspar.model import GPT, GPTConfig
 
@@ -239,10 +240,8 @@ def main() -> None:
     print(f"\nTanítási idő: {train_time / 60:.1f} perc ({train_time / max(1, steps_done) * 1000:.0f} ms/lépés)")
     print(f"Legjobb val loss: {best_val:.4f} ({best_val / math.log(2):.3f} bit/karakter) → {out_dir.relative_to(ROOT)}/best.pt")
 
-    # Rövid minta a legjobb modellből (a generálás részletei a 6. fázisban jönnek).
-    best = torch.load(out_dir / "best.pt", map_location=device)
-    model.load_state_dict(best["model"])
-    model.eval()
+    # Rövid minta a legjobb modellből (részletesebben: scripts/10_generate.py).
+    model, tok, _ = load_model(out_dir / "best.pt", device)
     gen = torch.Generator().manual_seed(args.seed)
     context = torch.tensor([[tok.stoi["\n"]]], device=device)
     print("\nMinta a legjobb modellből:\n" + "-" * 60)

@@ -32,7 +32,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ✅ kész |
 | 6 | Generálás: temperature, top-k, top-p, kezdőszöveg; mérések | ✅ kész |
 | 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | ✅ kész (7a, 1–10. csoport) |
-| 8 | *(opcionális)* Saját BPE-tokenizáló (512/1024/2048-es szótár), összevetés bit/karakterben; bővítés: BPE-dropout | ⏳ |
+| 8 | Tokenizálók: ábécé, szótag, saját BPE (512/1024/2048), összevetés bit/karakterben; BPE-dropout | 🔄 folyamatban (8a kész) |
 | 9 | *(opcionális)* Generálás TypeScriptben, böngészőben | ⏳ |
 
 ## Döntések
@@ -392,7 +392,49 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | *Csúszóablakos:* GPT 10M, GELU (7. fázis, 7. csoport) | 0,966 | 1,39 | 10 808 154 |
 | *Csúszóablakos:* GPT 10M, 10 000 lépés | **0,950** | **1,37** | 10 808 154 |
 
-### 8. fázis – ötletek
+### 8. fázis
+
+- **8a – A tokenizálók elkészítése és elemzése** (`uv run scripts/14_tokenizers.py`, napló: `outputs/tokenizers.log`).
+  Kód: `gaspar/tokenizer.py` (közös alap: a szótár szövegdarabok listája, a dekódolás összefűzés, így a
+  kódolás veszteségmentes – a teljes korpuszon ellenőrizve). Előzetes darabolás a szótagnál és a BPE-nél
+  azonos: szó a szó előtti szóközzel (`␣Isten`), számjegysor, egyéb karakter; tokenek szóhatáron át nem
+  keletkeznek. A tokenizált adat: `data/tok_<név>/` (uint16, `meta.json`-ban a karakter- és tokenszám).
+
+  | név | szótár | val token | kar./token | egykarakteres tokenek | ritka (< 10×) | batch a 8b-ben |
+  |---|---|---|---|---|---|---|
+  | char | 90 | 407 215 | 1,00 | 100% | 3 | 64 |
+  | alpha | 109 | 394 752 | 1,03 | 96,8% | 9 | 62 |
+  | syl1024 | 1024 | 190 730 | 2,14 | 39,0% | 3 | 30 |
+  | syl2048 | 2048 | 165 780 | 2,46 | 23,7% | 3 | 26 |
+  | bpe512 | 512 | 181 593 | 2,24 | 30,5% | 10 | 29 |
+  | bpe1024 | 1024 | 152 531 | 2,67 | 23,8% | 17 | 24 |
+  | bpe2048 | 2048 | 131 629 | 3,09 | 21,1% | 48 | 21 |
+
+  - **Tömörítés:** azonos szótárméretnél a BPE tömörebb (1024: 2,67 vs 2,14 kar./token), mert szabadon
+    választhat egységet; a szótag kötött határai miatt kevésbé. A tanítószövegben 7 287 féle szótag van:
+    az 1024-es szótár a validáció szótag-előfordulásainak 90,2%-át, a 2048-as 96,8%-át fedi le.
+  - **A BPE újra felfedezi az ábécét:** az *sz* a 4., a *gy* a 10., a *cs* a 49., a *ny* a 123. összevonás;
+    a ritkábbak később (*zs* 166., *cz* 202., *ty* 209., *ly* 416.), a *dz* soha. Az első 40 összevonás
+    zöme szókezdet (`␣a`, `␣m`, `␣az`, `␣és`, `␣meg`) és gyakori betűpár; a *nak* már a 25.
+  - **Toldalékok önálló tokenként (bpe2048):** *nak* 25., *nek* 44., *ett* 77., *ség* 102., *ott* 105.,
+    *ság* 118., *ben* 124., *ban* 157. … *nél* 1235.; a *höz* nincs. A BPE tehát a gyakori toldalékokat
+    megtalálja, de a magánhangzó-harmónia párjait (*ban/ben*, *nál/nél*) egymástól függetlenül, különböző
+    gyakorisággal tanulja.
+  - **Jellemző bontások** (szótag 2048 / BPE 1024 / BPE 2048):
+    *asszonyoknak* → `as|szo|nyok|nak` / `asszony|oknak` / `asszony|oknak`;
+    *igazságot* → `i|ga|zsá|got` / `igaz|ságot` / `igaz|ságot`;
+    *megértették* → `me|gér|tet|ték` / `meg|ért|ett|ék` / `meg|ért|ették`;
+    *házaitokban* → `há|za|i|tok|ban` / `ház|ait|ok|ban` / `ház|ait|okban`;
+    *királylyal* → `ki|rály|l|y|a|l` / `király|ly|al` / `király|ly|al`.
+    A BPE magától morfémahatárokat talál (*igaz|ság*, *meg|ért*), ahol a hangtani szótagolás téved; a régies
+    toldalékos kettőzés (*király-lyal*) viszont mindkettőnek ritka – a szótagnál betűkre esik szét.
+  - **Nagybetűk:** a BPE-ben a ` Legyen` `␣L|egyen` lesz – a nagybetűs szókezdet ritka, ezért levágja, és
+    a szó többi része a kisbetűs alakokból ismert tokenekre bomlik. A szótagnál `␣Le|gyen`.
+  - **A 8b beállítása:** azonos modell (6×6×384), kontextus 256 token, 5000 lépés, bfloat16, és lépésenként
+    azonos karakterszám (64 × 256 = 16 384) – a batch méretét a tömörítéshez igazítjuk (utolsó oszlop).
+    Így a végigolvasások száma is azonos (≈ 23). Összehasonlítási alap: a `bf16` futás (1,473 bit/karakter).
+
+#### Ötletek (a 8a előtt írva)
 - **Négy tokenizáló összevetése ugyanazzal a modellel, bit/karakterben** – egyre nagyobb egységek:
   karakter → „ábécé-tokenizáló” (a magyar ábécé betűi) → szótag (hangtani egység) → BPE 512 / 1024 (statisztikai egység).
 - **Ábécé-tokenizáló:** a magyar ábécé kettős betűi egy tokenként: `cs, dz, gy, ly, ny, sz, ty, zs`, valamint a
@@ -456,4 +498,5 @@ uv run scripts/13_compare.py --groups 0,6,7,8,9 --refresh     # a régi futások
 uv run scripts/02_prepare.py --format C --out-dir data/formatC   # + 03_tokenize.py --data-dir … --vocab-from data/prepared/vocab.json
 uv run scripts/08_train.py --name x --activation gelu --dtype bfloat16   # --tie-weights, --data-dir, --block-size
 uv run scripts/10_generate.py --name gpt10m --plain           # folyó szöveg, versszámok és fejlécek nélkül
+uv run scripts/14_tokenizers.py | tee outputs/tokenizers.log   # 8a: ábécé, szótag, BPE; → data/tok_<név>/
 ```

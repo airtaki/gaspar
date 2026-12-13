@@ -1,17 +1,18 @@
 """A tokenizált adat betöltése és a tanítóadagok (batch-ek) összeállítása."""
 
+import json
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from gaspar.tokenizer import CharTokenizer
+from gaspar.tokenizer import load_tokenizer_file
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARED_DIR = ROOT / "data" / "prepared"
 
 # Karakterszinten a szótár < 256 elemű, így egy token egy bájton elfér.
-# (BPE-nél nagyobb szótár lesz, ott uint16 kell majd.)
+# A 8. fázis nagyobb szótárainál uint16 kell; ezt az adatmappa meta.json-ja mondja meg.
 TOKEN_DTYPE = np.uint8
 
 
@@ -27,11 +28,18 @@ def data_dir(path: str | Path | None = None) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
-def load_tokenizer(directory: str | Path | None = None) -> CharTokenizer:
+def data_meta(directory: str | Path | None = None) -> dict:
+    """Az adatmappa meta.json-ja (a 8. fázis tokenizált mappáiban van: tokentípus, karakter- és tokenszám)."""
+    path = data_dir(directory) / "meta.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def load_tokenizer(directory: str | Path | None = None):
+    """A mappa tokenizálója: karakterszintű, ábécé, szótag vagy BPE – a vocab.json „type” mezője szerint."""
     path = data_dir(directory) / "vocab.json"
     if not path.exists():
         raise SystemExit("Hiányzik a vocab.json – előbb futtasd: uv run scripts/03_tokenize.py")
-    return CharTokenizer.load(path)
+    return load_tokenizer_file(path)
 
 
 def load_tokens(split: str, directory: str | Path | None = None) -> torch.Tensor:
@@ -43,7 +51,8 @@ def load_tokens(split: str, directory: str | Path | None = None) -> torch.Tensor
     path = data_dir(directory) / f"{split}.bin"
     if not path.exists():
         raise SystemExit(f"Hiányzik a {path.name} – előbb futtasd: uv run scripts/03_tokenize.py")
-    return torch.from_numpy(np.fromfile(path, dtype=TOKEN_DTYPE).astype(np.int64))
+    dtype = np.dtype(data_meta(directory).get("token_dtype", np.dtype(TOKEN_DTYPE).name))
+    return torch.from_numpy(np.fromfile(path, dtype=dtype).astype(np.int64))
 
 
 def get_batch(

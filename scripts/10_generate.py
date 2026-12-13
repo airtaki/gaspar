@@ -32,8 +32,8 @@ from gaspar.model import sampling_probs
 
 
 def show(ch: str) -> str:
-    """A láthatatlan karakterek jelölése a táblázatokban."""
-    return {"\n": "↵", " ": "␣"}.get(ch, ch)
+    """A láthatatlan karakterek jelölése a táblázatokban (többkarakteres tokenben is, pl. „␣az”)."""
+    return ch.replace("\n", "↵").replace(" ", "␣")
 
 
 def encode_prompt(tok, prompt: str, device: str) -> torch.Tensor:

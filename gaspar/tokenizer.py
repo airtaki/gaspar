@@ -17,6 +17,8 @@ from pathlib import Path
 
 
 class CharTokenizer:
+    type = "char"
+
     def __init__(self, chars: list[str]):
         if len(set(chars)) != len(chars):
             raise ValueError("a szótárban ismétlődő karakter van")
@@ -33,6 +35,10 @@ class CharTokenizer:
     def vocab_size(self) -> int:
         return len(self.chars)
 
+    @property
+    def tokens(self) -> list[str]:
+        return self.chars
+
     def encode(self, text: str) -> list[int]:
         try:
             return [self.stoi[ch] for ch in text]
@@ -42,9 +48,12 @@ class CharTokenizer:
     def decode(self, ids) -> str:
         return "".join(self.itos[int(i)] for i in ids)
 
-    def save(self, path: Path) -> None:
+    def to_dict(self) -> dict:
         # Listaként mentjük, hogy a JSON-fájl olvasható legyen: egy sor = egy karakter.
-        data = {"type": "char", "vocab_size": self.vocab_size, "chars": self.chars}
+        return {"type": "char", "vocab_size": self.vocab_size, "chars": self.chars}
+
+    def save(self, path: Path) -> None:
+        data = self.to_dict()
         path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
     @classmethod
@@ -97,6 +106,10 @@ class SegmentTokenizer:
     @property
     def vocab_size(self) -> int:
         return len(self.tokens)
+
+    @property
+    def itos(self) -> dict[int, str]:
+        return dict(enumerate(self.tokens))
 
     def decode(self, ids) -> str:
         return "".join(self.tokens[int(i)] for i in ids)
@@ -350,6 +363,11 @@ def tokenizer_from_dict(data: dict):
     if kind == "bpe":
         return BPETokenizer(data["chars"], data["merges"])
     raise ValueError(f"ismeretlen tokenizálótípus: {kind!r}")
+
+
+def token_lengths(tok) -> list[int]:
+    """Hány karakterből áll az egyes tokenek szövege – a bit/karakter méréshez."""
+    return [len(t) for t in tok.tokens]
 
 
 def load_tokenizer_file(path: Path):

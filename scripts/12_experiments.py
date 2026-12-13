@@ -25,6 +25,7 @@ from gaspar.experiments import BASELINE, DATASETS, EXPERIMENTS
 TRAIN = ROOT / "scripts" / "08_train.py"
 PREPARE = ROOT / "scripts" / "02_prepare.py"
 TOKENIZE = ROOT / "scripts" / "03_tokenize.py"
+TOKENIZERS = ROOT / "scripts" / "14_tokenizers.py"
 
 
 def ensure_dataset(flags: list[str]) -> bool:
@@ -34,6 +35,11 @@ def ensure_dataset(flags: list[str]) -> bool:
     directory = flags[flags.index("--data-dir") + 1]
     if (ROOT / directory / "train.bin").exists():
         return True
+    if Path(directory).name.startswith("tok_"):  # 8. fázis: a 14_tokenizers.py az összeset egyszerre elkészíti
+        print(f"[{directory}] tokenizálók építése → outputs/tokenizers.log", flush=True)
+        with (ROOT / "outputs" / "tokenizers.log").open("w", encoding="utf-8") as log:
+            return subprocess.run([sys.executable, str(TOKENIZERS)], stdout=log, stderr=subprocess.STDOUT,
+                                  cwd=ROOT).returncode == 0
     if directory not in DATASETS:
         print(f"Ismeretlen adatmappa: {directory} (nincs a DATASETS-ben)", flush=True)
         return False

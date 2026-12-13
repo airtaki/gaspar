@@ -9,6 +9,11 @@
   uv run scripts/13_compare.py --groups 0,3       # csak ezek a csoportok
   uv run scripts/13_compare.py --names gpt10m     # csak ezek a futások
   uv run scripts/13_compare.py --refresh          # a régi futások újraértékelése az új mérőszámokkal
+  uv run scripts/13_compare.py --groups 9,11 --baseline bf16   # 8. fázis: tokenizálók a bf16 futáshoz képest
+
+8. fázis: minden loss karakterenként (nat/karakter) szerepel, így a különböző tokenizálók összevethetők;
+karakterszintű futásoknál ez ugyanaz, mint a tokenenkénti. A pozíció szerinti ábrán csak a karakterszintű
+futások szerepelnek (más tokenizálónál a pozíció tokent jelent, nem karaktert).
 """
 
 import argparse
@@ -83,6 +88,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--groups", default=None)
     parser.add_argument("--names", nargs="+", default=None)
+    parser.add_argument("--baseline", default=BASELINE, help="ehhez képest számoljuk az eltéréseket")
     parser.add_argument("--refresh", action="store_true",
                         help="a csúszóablakos/versszöveg-mérés nélküli futások újraértékelése (best.pt-ből)")
     args = parser.parse_args()
@@ -96,32 +102,38 @@ def main() -> None:
         device = pick_device("auto")
         for name in names:
             old = load(name)
-            if old and "val_sliding" not in old and (CHECKPOINT_DIR / name / "best.pt").exists():
+            if old and "val_sliding_char" not in old and (CHECKPOINT_DIR / name / "best.pt").exists():
                 print(f"Újraértékelés: {name}", flush=True)
                 summarize_run(CHECKPOINT_DIR / name, device)
     summaries = [s for s in map(load, names) if s]
     if not summaries:
         raise SystemExit("Nincs kész kísérlet (summary.json). Futtasd: uv run scripts/12_experiments.py")
-    base = load(BASELINE)
+    base = load(args.baseline)
 
     def num(value, fmt=".4f"):
         return "–" if value is None else format(value, fmt)
 
-    def delta(s, key):
-        if not base or s["name"] == BASELINE or s.get(key) is None or base.get(key) is None:
-            return ""
-        return f"{s[key] - base[key]:+.4f}"
+    def get(s, key):
+        """Karakterenkénti érték, ha van (8. fázis); a régi összesítőkben csak a tokenenkénti, ami ott ugyanaz."""
+        return s.get(f"{key}_char", s.get(key))
 
-    # val: nem átfedő ablakok (átlagosan fél kontextus); csúszó: minden karakter ≥ 7/8 kontextussal;
+    def delta(s, key):
+        if not base or s["name"] == args.baseline or get(s, key) is None or get(base, key) is None:
+            return ""
+        return f"{get(s, key) - get(base, key):+.4f}"
+
+    # val: nem átfedő ablakok (átlagosan fél kontextus); csúszó: minden token ≥ 7/8 kontextussal;
     # vers: csúszóablakos, csak a versek szövegén (a különböző adatformák így összevethetők).
-    print(f"{'futás':<10} {'cs.':>3}  {'változás':<24} {'param.':>6} {'leg.l.':>6} {'val':>7} {'train':>6} "
-          f"{'rés':>6} {'Δ val':>7} {'csúszó':>7} {'Δ csúszó':>8} {'vers':>7} {'Δ vers':>7} {'perc':>5}")
+    # Minden érték nat/karakter; kar/t: átlagosan hány karakter egy token.
+    print(f"{'futás':<12} {'cs.':>3}  {'változás':<24} {'param.':>6} {'kar/t':>5} {'leg.l.':>6} {'val':>7} "
+          f"{'train':>6} {'rés':>6} {'Δ val':>7} {'csúszó':>7} {'Δ csúszó':>8} {'vers':>7} {'Δ vers':>7} {'perc':>5}")
     for s in summaries:
         group, label = describe(s["name"])
         minutes = s.get("train_minutes") or s.get("minutes") or float("nan")
-        print(f"{s['name']:<10} {group:>3}  {label[:24]:<24} {s['params'] / 1e6:>5.1f}M {s['best_step']:>6} "
-              f"{s['val']:>7.4f} {s['train']:>6.3f} {s['gap']:>6.3f} {delta(s, 'val'):>7} "
-              f"{num(s.get('val_sliding')):>7} {delta(s, 'val_sliding'):>8} "
+        print(f"{s['name']:<12} {group:>3}  {label[:24]:<24} {s['params'] / 1e6:>5.1f}M "
+              f"{s.get('chars_per_token', 1.0):>5.2f} {s['best_step']:>6} "
+              f"{get(s, 'val'):>7.4f} {get(s, 'train'):>6.3f} {get(s, 'gap'):>6.3f} {delta(s, 'val'):>7} "
+              f"{num(get(s, 'val_sliding')):>7} {delta(s, 'val_sliding'):>8} "
               f"{num(s.get('val_verse')):>7} {delta(s, 'val_verse'):>7} {minutes:>5.1f}")
 
     seeds = [load(n) for n in (BASELINE, "seed1", "seed2")]
@@ -132,8 +144,11 @@ def main() -> None:
               f"terjedelem {max(vals) - min(vals):.4f}")
         print("Ennél kisebb eltérés az alapmodelltől nem tekinthető valódi különbségnek.")
 
+    summaries = [s for s in summaries if s.get("chars_per_token", 1.0) == 1.0]  # pozíció = karakter
+    if not summaries:
+        return
     for s in summaries:
-        if s["name"] == BASELINE or len(summaries) == 1:
+        if s["name"] == args.baseline or len(summaries) == 1:
             position_report(s)
     if len(summaries) <= 3:
         tag = "_".join(s["name"] for s in summaries)

@@ -8,6 +8,7 @@ Ami újdonság a 4. fázishoz képest:
   - checkpoint: best.pt (a legjobb val loss), last.pt (folytatáshoz, optimalizálóval együtt)
   - napló (log.jsonl) – a görbéket a 09_plot_loss.py rajzolja ki
   - kísérleti kapcsolók (7. fázis): --activation gelu, --tie-weights, --dtype bfloat16
+  - bármely tokenizált adatmappa (8. fázis): --data-dir data/tok_bpe1024; BPE-dropout: --bpe-dropout 0.1
 
 Három különleges mód:
   --check-attention   a beépített és a kézzel írt figyelem összevetése (egyezés + sebesség), majd kilép
@@ -30,7 +31,7 @@ from dataclasses import asdict
 import torch
 
 from gaspar.checkpoint import load_model
-from gaspar.data import ROOT, get_batch, load_tokenizer, load_tokens, pick_device
+from gaspar.data import ROOT, data_dir, data_meta, get_batch, load_tokenizer, load_tokens, pick_device
 from gaspar.evaluate import summarize_run
 from gaspar.model import GPT, GPTConfig
 
@@ -145,6 +146,10 @@ def main() -> None:
     p.add_argument("--beta2", type=float, default=0.99,
                    help="AdamW β2; kis adagoknál a 0,99 kevésbé zajos, mint az alapértelmezett 0,999")
     p.add_argument("--grad-clip", type=float, default=1.0, help="0 = kikapcsolva")
+    p.add_argument("--bpe-dropout", type=float, default=0.0,
+                   help="BPE-dropout (8. fázis): a tanítószöveget ennyi valószínűséggel kihagyott összevonásokkal "
+                        "kódoljuk újra, --dropout-variants féle változatban; az adagok ezekből jönnek")
+    p.add_argument("--dropout-variants", type=int, default=20)
     p.add_argument("--dtype", choices=["float32", "bfloat16"], default="float32",
                    help="a tanítólépés számítási pontossága (vegyes pontosság, autocast); "
                         "a súlyok és a kiértékelés mindig float32")
@@ -160,6 +165,19 @@ def main() -> None:
     device = pick_device(args.device)
     tok = load_tokenizer(args.data_dir)
     data = {"train": load_tokens("train", args.data_dir), "val": load_tokens("val", args.data_dir)}
+    # A tanítóadagok forrása. BPE-dropoutnál a tanítószöveg több, véletlenül másképp bontott változata
+    # egymás után fűzve: egy véletlen ablak így egy véletlen változatból jön. A train loss becslése és a
+    # kiértékelés továbbra is a szokásos (dropout nélküli) kódoláson mér.
+    batch_source = data["train"]
+    if args.bpe_dropout > 0:
+        if tok.type != "bpe":
+            raise SystemExit("A --bpe-dropout csak BPE-tokenizálóval használható")
+        text = (data_dir(data_meta(args.data_dir)["source"]) / "train.txt").read_text(encoding="utf-8")
+        variants = [tok.encode(text, dropout=args.bpe_dropout, seed=args.seed + k) for k in range(args.dropout_variants)]
+        batch_source = torch.tensor([i for v in variants for i in v], dtype=torch.long)
+        n_tokens = sum(map(len, variants)) / len(variants)
+        print(f"BPE-dropout p = {args.bpe_dropout}: {len(variants)} változat, átlagosan {n_tokens:,.0f} token "
+              f"(dropout nélkül {len(data['train']):,}), {len(text) / n_tokens:.2f} karakter/token")
     out_dir = CHECKPOINT_DIR / args.name
 
     cfg = GPTConfig(vocab_size=tok.vocab_size, block_size=args.block_size, n_layer=args.n_layer,
@@ -201,7 +219,8 @@ def main() -> None:
         torch.save({
             "model": model.state_dict(),
             "config": asdict(model.cfg),
-            "vocab": tok.chars,  # a checkpoint így önmagában is használható (pl. böngészős generáláshoz)
+            "vocab": tok.tokens,  # a checkpoint így önmagában is használható (pl. böngészős generáláshoz)
+            "tokenizer": tok.to_dict(),
             "step": step,
             "train_loss": losses["train"],
             "val_loss": losses["val"],
@@ -237,7 +256,7 @@ def main() -> None:
         if step == args.max_steps:
             break
 
-        x, y = get_batch(data["train"], args.batch_size, args.block_size, device)
+        x, y = get_batch(batch_source, args.batch_size, args.block_size, device)
         # Vegyes pontosság: a mátrixszorzások bfloat16-ban futnak (gyorsabb, fele memória), a súlyok és a
         # gradiensek float32-ben maradnak. A bfloat16-nak ugyanakkora a számtartománya, mint a float32-nek,
         # csak kevesebb az értékes jegye (~3 tizedesjegy), ezért nem kell hozzá loss-skálázás.
@@ -251,13 +270,16 @@ def main() -> None:
 
     steps_done = args.max_steps - start_step
     print(f"\nTanítási idő: {train_time / 60:.1f} perc ({train_time / max(1, steps_done) * 1000:.0f} ms/lépés)")
-    print(f"Legjobb val loss: {best_val:.4f} ({best_val / math.log(2):.3f} bit/karakter) → {out_dir.relative_to(ROOT)}/best.pt")
+    unit = "karakter" if tok.type == "char" else "token"
+    print(f"Legjobb val loss: {best_val:.4f} ({best_val / math.log(2):.3f} bit/{unit}) → {out_dir.relative_to(ROOT)}/best.pt")
 
     # Pontos kiértékelés a teljes validációs szövegen (a kísérletek összehasonlításához).
     summary = summarize_run(out_dir, device, extra={
         "train_minutes": train_time / 60, "ms_per_step": train_time / max(1, steps_done) * 1000})
-    print(f"Pontos kiértékelés (teljes val): {summary['val']:.4f} ({summary['val_bits']:.3f} bit/karakter), "
-          f"train {summary['train']:.4f}, rés {summary['gap']:.3f} → {out_dir.relative_to(ROOT)}/summary.json")
+    print(f"Pontos kiértékelés (teljes val, karakterenként): {summary['val_char']:.4f} nat = "
+          f"{summary['val_char'] / math.log(2):.3f} bit/karakter, train {summary['train_char']:.4f}, "
+          f"rés {summary['gap_char']:.3f}, csúszóablakos {summary['val_sliding_char']:.4f} "
+          f"({summary['chars_per_token']:.2f} karakter/token) → {out_dir.relative_to(ROOT)}/summary.json")
 
     # Rövid minta a legjobb modellből (részletesebben: scripts/10_generate.py).
     model, tok, _ = load_model(out_dir / "best.pt", device)

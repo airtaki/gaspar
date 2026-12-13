@@ -1,9 +1,11 @@
-"""A 7. fázis kísérletei: mindegyik a gpt10m alapmodellhez képest egyetlen dologban tér el.
+"""A 7–8. fázis kísérletei: mindegyik a gpt10m alapmodellhez képest egyetlen dologban tér el
+(a 11. csoport, a tokenizálók, a bf16 futáshoz képest).
 
 Egy kísérlet: (csoport, futás neve, a 08_train.py kapcsolói az alapbeállításokhoz képest, rövid leírás).
 
 DATASETS: a különleges adatváltozatok (mappa → a 02_prepare.py kapcsolói). Ha egy kísérlet --data-dir-rel
 ilyen mappát kér, és az még nincs kész, a futtató előbb elkészíti (02_prepare + 03_tokenize, közös szótárral).
+A data/tok_* mappákat (8. fázis) a 14_tokenizers.py készíti el.
 """
 
 BASELINE = "gpt10m"
@@ -44,6 +46,16 @@ EXPERIMENTS = [
     (10, "recipe_d01", ["--n-layer", "12", "--activation", "gelu", "--dtype", "bfloat16", "--max-steps", "10000", "--dropout", "0.1"], "recept: 12 réteg, GELU, bf16, 10k lépés, dropout 0,1"),
     # A 10k-s recept túltanult, mielőtt a tanulási ráta lehűlt volna → ugyanez 5000 lépéssel.
     (10, "recipe5k", ["--n-layer", "12", "--activation", "gelu", "--dtype", "bfloat16", "--max-steps", "5000"], "recept 5000 lépéssel: 12 réteg, GELU, bf16, dropout 0,2"),
+    # 11. csoport (8. fázis): tokenizálók. Összehasonlítási alap: a bf16 futás (karakterszint, bfloat16).
+    # Lépésenként azonos karakterszám (64 × 256 = 16 384): a batch a tömörítéssel arányosan kisebb,
+    # így a végigolvasások száma is azonos (≈ 23). A BPE-dropoutos kódolás kevésbé tömör (≈ 2,4 kar./token).
+    (11, "alpha", ["--data-dir", "data/tok_alpha", "--batch-size", "62", "--dtype", "bfloat16"], "ábécé-tokenizáló (109 token)"),
+    (11, "syl1024", ["--data-dir", "data/tok_syl1024", "--batch-size", "30", "--dtype", "bfloat16"], "szótag, 1024-es szótár"),
+    (11, "syl2048", ["--data-dir", "data/tok_syl2048", "--batch-size", "26", "--dtype", "bfloat16"], "szótag, 2048-as szótár"),
+    (11, "bpe512", ["--data-dir", "data/tok_bpe512", "--batch-size", "29", "--dtype", "bfloat16"], "BPE 512"),
+    (11, "bpe1024", ["--data-dir", "data/tok_bpe1024", "--batch-size", "24", "--dtype", "bfloat16"], "BPE 1024"),
+    (11, "bpe2048", ["--data-dir", "data/tok_bpe2048", "--batch-size", "21", "--dtype", "bfloat16"], "BPE 2048"),
+    (11, "bpe1024_drop", ["--data-dir", "data/tok_bpe1024", "--batch-size", "27", "--dtype", "bfloat16", "--bpe-dropout", "0.1"], "BPE 1024 + BPE-dropout 0,1"),
 ]
 
 DATASETS = {

@@ -2,6 +2,7 @@
 // A számolás a fő szálon fut; minden token után visszaadjuk a vezérlést a böngészőnek (await), hogy
 // a szöveg és a panel frissülhessen, és a Leállítás gomb is működjön.
 
+import { AttentionView, intensity } from "./attention.ts";
 import { Generator } from "./generate.ts";
 import { GPT, type Manifest } from "./model.ts";
 import { plainText } from "./plain.ts";
@@ -35,6 +36,9 @@ const ui = {
   output: $("output"),
   explainHead: $("explain-head"),
   candidates: $<HTMLTableSectionElement>("candidates").querySelector("tbody")!,
+  attnHead: $("attn-head"),
+  attnGrid: $("attn-grid"),
+  attnText: $<HTMLInputElement>("attn-text"),
 };
 
 let model: GPT | null = null;
@@ -42,6 +46,10 @@ let tok: Tokenizer | null = null;
 let running = false;
 let promptText = "";
 let pieces: string[] = []; // a generált tokenek szövege, sorrendben
+let promptTokens: string[] = []; // a kezdőszöveg tokenjei (a figyelemtérképhez tokenenként jelenítjük meg)
+let attention: AttentionView | null = null;
+let viewStep: number | null = null; // a visszanézett lépés (egér a token fölött); null = a legutolsó
+const allToken = (i: number) => (i < promptTokens.length ? promptTokens[i] : pieces[i - promptTokens.length]) ?? "";
 
 const show = (s: string) => s.replaceAll(" ", "␣").replaceAll("\n", "↵");
 // Magyar számformátum (tizedesvessző).
@@ -63,6 +71,7 @@ for (const el of [ui.temperature, ui.topk, ui.topp, ui.length]) el.addEventListe
 ui.dice.addEventListener("click", () => (ui.seed.value = String(Math.floor(Math.random() * 1e6))));
 ui.plain.addEventListener("change", render);
 ui.showTokens.addEventListener("change", render);
+ui.attnText.addEventListener("change", render);
 syncOutputs();
 
 // --- Modell betöltése -----------------------------------------------------------------------------
@@ -99,6 +108,14 @@ async function loadModel(name: string): Promise<void> {
   });
   model = new GPT(manifest, weights);
   tok = tokenizerFromData(manifest.tokenizer);
+  if (attention) attention.reset(model.cfg);
+  else attention = new AttentionView(ui.attnGrid, allToken, render, model.cfg);
+  promptTokens = [];
+  pieces = [];
+  viewStep = null;
+  ui.attnHead.textContent = "Indítás után itt látszik, hogy a következő token kiszámításakor a figyelőfejek " +
+    "melyik korábbi tokenekre figyelnek.";
+  render();
   const c = manifest.config;
   const bits = manifest.val_sliding_char ? num(manifest.val_sliding_char / Math.LN2, 2) : "?";
   ui.modelInfo.textContent =
@@ -132,7 +149,10 @@ function showError(e: unknown): void {
 function render(): void {
   const out = ui.output;
   out.replaceChildren();
-  if (ui.plain.checked) {
+  const stepIndex = viewStep ?? (attention ? attention.steps.length - 1 : -1);
+  if (attention && attention.steps[stepIndex] && ui.attnText.checked && !ui.plain.checked) {
+    renderAttentionText(out, attention, stepIndex);
+  } else if (ui.plain.checked) {
     out.append(plainText(promptText + pieces.join("")));
   } else {
     const p = document.createElement("span");
@@ -158,6 +178,40 @@ function render(): void {
     c.textContent = " ";
     out.append(c);
   }
+}
+
+/** A szöveg tokenenként, a kiválasztott fej súlyai szerint színezve, a stepIndex. lépés állapotában. */
+function renderAttentionText(out: HTMLElement, view: AttentionView, stepIndex: number): void {
+  const step = view.steps[stepIndex];
+  const target = promptTokens.length + stepIndex; // az ebben a lépésben kiválasztott token
+  const query = target - 1; // ebből a tokenből számolta a modell (ez a kérdező)
+  const total = promptTokens.length + pieces.length;
+  for (let i = 0; i < total; i++) {
+    const span = document.createElement("span");
+    span.textContent = allToken(i);
+    const classes = ["attn-tok"];
+    if (i < promptTokens.length) classes.push("prompt");
+    else span.dataset.step = String(i - promptTokens.length);
+    if (i >= step.start && i < step.start + step.length) {
+      const w = view.weight(step, i - step.start);
+      const a = 0.85 * intensity(w);
+      if (a >= 0.02) span.style.background = `rgb(var(--attn-rgb) / ${a.toFixed(3)})`;
+      if (a > 0.5) classes.push("hot");
+      span.title = `súly ${num(w, 3)} (${query - i} pozícióval a kérdező előtt)`;
+      if (i === step.start && step.start > 0) classes.push("attn-win");
+    } else if (i < step.start) {
+      classes.push("attn-outside"); // már kicsúszott az ablakból: erre a lépésre nem lát rá a modell
+    }
+    if (i === query) classes.push("attn-query");
+    if (i === target) classes.push("attn-target");
+    span.className = classes.join(" ");
+    out.append(span);
+  }
+  const shown = (s: string) => `„${show(s)}”`;
+  ui.attnHead.textContent =
+    `${stepIndex + 1}. lépés: ${shown(allToken(query))} után ${shown(allToken(target))} következett · ` +
+    `kontextus ${step.length} pozíció · a szövegben: ${view.selectionName()}` +
+    (viewStep !== null ? " · visszanézés" : "");
 }
 
 function renderCandidates(base: Float64Array, probs: Float64Array, chosen: number, step: number): void {
@@ -215,16 +269,23 @@ async function generate(): Promise<void> {
   ui.stop.disabled = false;
   promptText = prompt;
   pieces = [];
+  promptTokens = promptIds.map((id) => tok!.tokens[id]);
+  viewStep = null;
+  attention!.reset(model.cfg);
+  const { n_layer, n_head, block_size } = model.cfg;
+  const record = new Float32Array(n_layer * n_head * block_size);
   const gen = new Generator(model, promptIds);
   const t0 = performance.now();
   try {
     for (let step = 1; step <= length && running; step++) {
-      const logits = gen.nextLogits();
+      const logits = gen.nextLogits(record);
+      attention!.add(record, gen.contextStart, gen.cache.length);
       const probs = samplingProbs(logits, temperature, topK, topP);
       const id = sample(probs, random);
       gen.push(id);
       pieces.push(tok.tokens[id]);
       render();
+      attention!.draw(attention!.steps.length - 1);
       renderCandidates(samplingProbs(logits, 1), probs, id, step);
       const s = (performance.now() - t0) / 1000;
       const chars = pieces.reduce((n, p) => n + p.length, 0);
@@ -242,6 +303,23 @@ async function generate(): Promise<void> {
 
 ui.start.addEventListener("click", () => generate().catch(showError));
 ui.stop.addEventListener("click", () => (running = false));
+
+// Visszanézés: generálás után az egér alatti token lépése; az egér elhagyásakor vissza a legutolsóra.
+ui.output.addEventListener("mouseover", (e) => {
+  if (running || !attention) return;
+  const el = (e.target as HTMLElement).closest<HTMLElement>("[data-step]");
+  const step = el ? Number(el.dataset.step) : null;
+  if (step === null || step === viewStep) return;
+  viewStep = step;
+  attention.draw(step);
+  render();
+});
+ui.output.addEventListener("mouseleave", () => {
+  if (viewStep === null || !attention) return;
+  viewStep = null;
+  attention.draw(attention.steps.length - 1);
+  render();
+});
 ui.prompt.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) generate().catch(showError);
 });

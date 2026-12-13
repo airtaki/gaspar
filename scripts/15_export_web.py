@@ -6,6 +6,8 @@ Mit csinál?
     weights.bin       – az összes súly egymás után, float32-ben (little-endian), a manifest sorrendjében
     test.json         – próbaadatok a TypeScript-változat ellenőrzéséhez (lásd lent)
     test_logits.bin   – a PyTorch által számolt logitok a próbabemenetre (float32)
+    test_attention.bin – a figyelemsúlyok a próbabemenet utolsó pozíciójára, rétegenként és fejenként
+                         ([n_layer × n_head × 64], float32) – az élő figyelemtérkép ellenőrzéséhez
 
 A web/public/models/index.json az összes exportált modell listája (a felület modellválasztójához).
 
@@ -86,12 +88,22 @@ def main() -> None:
         logits, _ = model(x)
     logits[0].numpy().astype("<f4").tofile(out / "test_logits.bin")
 
+    # A figyelemsúlyok: a beépített figyelőfüggvény (sdpa) nem adja vissza őket, ezért erre a futásra
+    # a kézzel írt változatra kapcsolunk (5. fázis: a kettő ugyanazt számolja), amely eltárolja a súlyokat.
+    for block in model.blocks:
+        block.attn.attention = "manual"
+    with torch.no_grad():
+        model(x)
+    attention = torch.stack([block.attn.last_attention[0, :, -1, :] for block in model.blocks])  # (L, nh, T)
+    attention.numpy().astype("<f4").tofile(out / "test_attention.bin")
+
     prompt_ids = tok.encode(GREEDY_PROMPT)
     with torch.no_grad():
         generated = model.generate(torch.tensor([prompt_ids]), GREEDY_TOKENS, temperature=0.0)[0].tolist()
     test = {
         "input_ids": x[0].tolist(),
         "logits_shape": [TEST_INPUT_LEN, model.cfg.vocab_size],
+        "attention_shape": list(attention.shape),
         "greedy": {"prompt": GREEDY_PROMPT, "prompt_ids": prompt_ids,
                    "output_ids": generated[len(prompt_ids):], "text": tok.decode(generated)},
         "val_text": str((data_dir(data_meta(directory).get("source", directory)) / "val.txt").relative_to(ROOT)),

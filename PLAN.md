@@ -33,7 +33,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 6 | Generálás: temperature, top-k, top-p, kezdőszöveg; mérések | ✅ kész |
 | 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | ✅ kész (7a, 1–10. csoport) |
 | 8 | Tokenizálók: ábécé, szótag, saját BPE (512/1024/2048), összevetés bit/karakterben; BPE-dropout | ✅ kész (8a, 8b) |
-| 9 | Generálás TypeScriptben, böngészőben: saját forward, KV-cache, felület | ✅ kész (9a, 9b) |
+| 9 | Generálás TypeScriptben, böngészőben: saját forward, KV-cache, felület | ✅ kész (9a, 9b, 9c) |
 
 ## Döntések
 
@@ -563,6 +563,34 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
     kihúzott token. A számolás a fő szálon fut, minden token után visszaadva a vezérlést a böngészőnek.
   - **Tesztek:** 13 teszt (`cd web && npm test`): logitok, mohó generálás gyorsítótárral és anélkül,
     600 token a 256-os ablakon túl, tokenizálás, mintavétel. Típusellenőrzés: `npm --prefix web run typecheck`.
+- **9c – Élő figyelemtérkép** (a felület „Hová figyel a modell?” panelje).
+  - **A súlyok:** a TS-figyelem softmax utáni súlyait egy választható `record` tömb rögzíti az utolsó tokenre,
+    mind a 36 fejre. Ellenőrzés: az export a kézzel írt PyTorch-figyelemmel (a beépített `sdpa` nem adja vissza
+    a súlyokat) kiírja a próbaszöveg utolsó pozíciójának súlyait (`test_attention.bin`); a TS-é legfeljebb
+    **6,6·10⁻⁷**-nel tér el, a sorösszegek 1-től 3·10⁻⁸-nal.
+  - **A panel:** 6 × 6-os rács (réteg × fej), cellánként az utolsó 48 pozíció súlya csíkként, alatta az átlagos
+    figyelési távolság (↶); kattintásra a kiválasztott fej (vagy a réteg átlaga) színezi a szöveget; generálás
+    után egy token fölé víve visszanézhető, hová figyeltek a fejek annál a lépésnél. A szín a súly négyzetgyöke
+    (hogy a kis súlyok is látsszanak), egyetlen árnyalat, világos és sötét módban külön hangolva.
+    Sebesség: ~65 → ~52 token/s (a tárolás és a rajzolás ára).
+  - **Fejek szerepe, mérve** (`npm --prefix web run heads`: steps10k, a validációs szöveg első 6000 karaktere,
+    teacher forcing; az érték az adott pozíció(k)ra jutó átlagos súly):
+
+    | szerep | legerősebb fejek | 36 fej átlaga | várakozásom |
+    |---|---|---|---|
+    | előző karakter | 1. réteg 6. fej **0,97**, 1. réteg 3. fej **0,96**, 2. réteg 1. fej 0,72 | 0,16 | talált |
+    | előző versszám (sortörés után, a következő versszám előtt; 44 eset) | 3. réteg 3. fej **0,81**, 3. réteg 5. fej **0,80**, 2. réteg 3. fej **0,79** | 0,17 | talált |
+    | a szó első betűje (a szó ≥ 3. betűjénél) | 1. réteg 2. fej 0,25 | 0,06 | **nem talált** |
+
+    - **Az 1. réteg két feje tiszta „előző karakter” fej** (97%, 96%): ezzel jut el az információ a szomszédos
+      betűkről – a bigram tudása beépítve a hálóba.
+    - **A versszámot a modell tényleg „kiolvassa”:** amikor sortörés után az új vers számát kell leírnia, a 2–3.
+      réteg három feje a súly ~80%-át az előző vers számjegyeire teszi (a véletlen kb. 1–2% lenne). A felületen
+      ez szépen látszik: a *3* írásakor a 3. réteg 3. feje szinte csak az előző *2*-esre néz.
+    - **„Szókezdet-fej” ebben a modellben nincs** (a 4b 6. lépcsőjében volt): a szó első betűjére jutó súly
+      legfeljebb 0,25. A szóhatár információja máshogy, valószínűleg több fej együttesében jelenik meg.
+    - **Az átlagos távolság rétegenként** 4,8 · 64,7 · 12,5 · 18,1 · 26,5 · 55,5 pozíció: az 1. réteg közelre néz,
+      a 2. és a 6. réteg messzire – nem igaz, hogy „minél mélyebb, annál messzebb”.
 
 ### Futtatás
 
@@ -594,4 +622,5 @@ uv run scripts/14_tokenizers.py | tee outputs/tokenizers.log   # 8a: ábécé, s
 uv run scripts/15_export_web.py --name steps10k               # 9a: export a böngészős változathoz → web/public/models/
 cd web && npm test                                           # 9a: a TS-modell és -tokenizáló összevetése a PyTorch-csal
 npm --prefix web run dev                                     # 9b: böngészős felület → http://localhost:5173
+npm --prefix web run heads                                   # 9c: a figyelőfejek szerepének mérése
 ```

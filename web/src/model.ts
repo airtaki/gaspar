@@ -85,8 +85,12 @@ export class GPT {
   /** Előre-számítás KV-cache-sel: a newIds tokenek a gyorsítótárban már ott lévők UTÁN következnek
    *  (a cache.length, cache.length + 1, … pozíciókon). A figyelem kulcsai és értékei (K, V) a korábbi
    *  tokenekre nem változnak – a jövő nem hat vissza a múltra –, ezért elég egyszer kiszámolni őket.
-   *  Új tokennél így csak egyetlen sort számolunk végig a hálón, nem a teljes eddigi szöveget. */
-  forwardCached(newIds: number[], cache: KVCache, allPositions = false): Float32Array {
+   *  Új tokennél így csak egyetlen sort számolunk végig a hálón, nem a teljes eddigi szöveget.
+   *
+   *  record (választható, az élő figyelemtérképhez): ide kerülnek az UTOLSÓ új token figyelemsúlyai,
+   *  rétegenként és fejenként – [n_layer × n_head × block_size], a (réteg, fej) sorban az s. elem az
+   *  s. pozícióra jutó súly (s ≤ az utolsó pozíció; a többi 0). A számításon nem változtat. */
+  forwardCached(newIds: number[], cache: KVCache, allPositions = false, record?: Float32Array): Float32Array {
     const { block_size, n_embd: C, n_layer, vocab_size: V } = this.cfg;
     const T = newIds.length;
     const start = cache.length;
@@ -107,7 +111,7 @@ export class GPT {
     for (let l = 0; l < n_layer; l++) {
       const p = `blocks.${l}.`;
       const h1 = layerNorm(x, T, C, this.get(p + "ln1.weight"), this.get(p + "ln1.bias"));
-      addInPlace(x, this.attention(h1, T, p, cache.k[l], cache.v[l], start));
+      addInPlace(x, this.attention(h1, T, p, cache.k[l], cache.v[l], start, record, l));
       const h2 = layerNorm(x, T, C, this.get(p + "ln2.weight"), this.get(p + "ln2.bias"));
       addInPlace(x, this.feedForward(h2, T, p));
     }
@@ -125,8 +129,9 @@ export class GPT {
    *  összes addigi sorára figyel – a saját pozíciójáig, a jövőre nem. */
   private attention(
     h: Float32Array, T: number, p: string, K: Float32Array, Vc: Float32Array, start: number,
+    record: Float32Array | undefined, layer: number,
   ): Float32Array {
-    const { n_embd: C, n_head } = this.cfg;
+    const { n_embd: C, n_head, block_size } = this.cfg;
     const hs = C / n_head;
     const scale = 1 / Math.sqrt(hs);
     // Egyetlen mátrixszorzás adja mindhárom vektort: egy sor = [q (C) | k (C) | v (C)],
@@ -149,6 +154,11 @@ export class GPT {
           scores[s] = dot * scale;
         }
         softmaxInPlace(scores, 0, pos + 1);
+        if (record && t === T - 1) {
+          const row = (layer * n_head + head) * block_size;
+          record.fill(0, row, row + block_size);
+          for (let s = 0; s <= pos; s++) record[row + s] = scores[s];
+        }
         // A kimenet az értékvektorok súlyozott átlaga.
         for (let i = 0; i < hs; i++) {
           let acc = 0;

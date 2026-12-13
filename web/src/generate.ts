@@ -28,7 +28,7 @@ export class Generator {
   }
 
   /** A következő token logitjai: a még nem feldolgozott tokeneket átvezeti a hálón (gyorsítótárral). */
-  nextLogits(): Float32Array {
+  nextLogits(record?: Float32Array): Float32Array {
     const block = this.model.cfg.block_size;
     if (this.ids.length - this.windowStart > block) {
       this.windowStart = this.ids.length - Math.floor(block / 2);
@@ -36,7 +36,12 @@ export class Generator {
       this.rebuilds++;
     }
     const pending = this.ids.slice(this.windowStart + this.cache.length);
-    return this.model.forwardCached(pending, this.cache);
+    return this.model.forwardCached(pending, this.cache, false, record);
+  }
+
+  /** Az ablak első tokenjének indexe az ids-ben: a figyelemsúlyok s. eleme az ids[windowStart + s] tokené. */
+  get contextStart(): number {
+    return this.windowStart;
   }
 
   push(id: number): void {

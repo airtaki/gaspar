@@ -24,5 +24,6 @@ export function loadExported(name: string) {
   const tok = tokenizerFromData(manifest.tokenizer);
   const test = JSON.parse(readFileSync(join(dir, "test.json"), "utf8"));
   const logits = new Float32Array(readArrayBuffer(join(dir, "test_logits.bin")));
-  return { manifest, model, tok, test, logits };
+  const attention = new Float32Array(readArrayBuffer(join(dir, "test_attention.bin")));
+  return { manifest, model, tok, test, logits, attention };
 }

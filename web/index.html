@@ -55,6 +55,23 @@
 
       <section class="output-area" aria-label="Generált szöveg">
         <div id="output" class="output"></div>
+        <section class="attention" aria-label="Hová figyel a modell?">
+          <h2>Hová figyel a modell?</h2>
+          <p class="muted" id="attn-head">Indítás után itt látszik, hogy a következő token kiszámításakor a
+            36 figyelőfej (6 réteg × 6 fej) melyik korábbi tokenekre figyel.</p>
+          <div id="attn-grid" class="attn-grid"></div>
+          <div class="attn-foot">
+            <div class="attn-legend" aria-hidden="true">
+              <span>súly</span>
+              <span class="ramp"><i style="left: 0">0</i><i style="left: 22.4%">0,05</i><i style="left: 50%">0,25</i><i style="left: 100%">1</i></span>
+            </div>
+            <label class="check"><input id="attn-text" type="checkbox" checked /> A kiválasztott fej a szövegben</label>
+          </div>
+          <p class="hint">Minden csík egy fej: az utolsó 48 pozíció, jobb szélen az a token, amelyből a modell éppen
+            a következőt számolja. Minél sötétebb, annál nagyobb a súly. A ↶ szám: átlagosan hány pozícióval néz
+            vissza a fej. Kattints egy fejre – vagy egy réteg nevére az átlagához –, hogy a szövegben is lásd.
+            Generálás után vidd az egeret egy token fölé: megmutatja, hová figyeltek a fejek, amikor azt választotta.</p>
+        </section>
         <section class="explain" aria-label="Mit lát a modell?">
           <h2>Mit lát a modell?</h2>
           <p class="muted" id="explain-head">Indítás után itt látszik a legutóbbi lépés: a legvalószínűbb jelöltek,

@@ -3,7 +3,7 @@
 //   2. mohó dekódolással (T = 0) ugyanaz a generált szöveg.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { argmax } from "../src/model.ts";
+import { argmax, KVCache } from "../src/model.ts";
 import { exportedModels, loadExported } from "./load.ts";
 
 for (const name of exportedModels()) {
@@ -43,5 +43,29 @@ for (const name of exportedModels()) {
       `(${(out.length / (ms / 1000)).toFixed(1)} token/s, KV-cache nélkül): ${JSON.stringify(text)}`);
     assert.deepEqual(out, t.greedy.output_ids);
     assert.equal(text, t.greedy.text);
+  });
+}
+
+for (const name of exportedModels()) {
+  test(`${name}: a figyelemsúlyok egyeznek a PyTorch-éval (utolsó pozíció, minden fej)`, () => {
+    const { model, test: t, attention } = loadExported(name);
+    const [L, H, T] = t.attention_shape;
+    const block = model.cfg.block_size;
+    const record = new Float32Array(L * H * block);
+    model.forwardCached(t.input_ids, new KVCache(model.cfg), false, record);
+    let maxDiff = 0;
+    let maxRowSumErr = 0;
+    for (let lh = 0; lh < L * H; lh++) {
+      let sum = 0;
+      for (let s = 0; s < T; s++) {
+        maxDiff = Math.max(maxDiff, Math.abs(record[lh * block + s] - attention[lh * T + s]));
+        sum += record[lh * block + s];
+      }
+      maxRowSumErr = Math.max(maxRowSumErr, Math.abs(sum - 1));
+    }
+    console.log(`  ${name}: ${L}×${H} fej × ${T} pozíció; legnagyobb eltérés ${maxDiff.toExponential(2)}, ` +
+      `sorösszeg-hiba ${maxRowSumErr.toExponential(2)}`);
+    assert.ok(maxDiff < 1e-4);
+    assert.ok(maxRowSumErr < 1e-5);
   });
 }

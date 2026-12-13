@@ -5,6 +5,7 @@ Minden futás a 08_train.py-t indítja a megfelelő kapcsolókkal; a kimenet az 
   - Ha van last.pt, de nincs summary.json, a futás megszakadt: onnan folytatja (--resume).
   - Az alapmodellnél (gpt10m) csak a pontos kiértékelést pótolja, ha hiányzik.
   - Sikeres futás után törli a last.pt-t (csak a folytatáshoz kell, 130 MB); a best.pt marad.
+  - Ha a kísérlet egy még el nem készített adatváltozatot kér (--data-dir, lásd DATASETS), előbb elkészíti.
 
   uv run scripts/12_experiments.py --groups 0,1,2,3
   uv run scripts/12_experiments.py --list
@@ -14,13 +15,41 @@ import argparse
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from gaspar.checkpoint import CHECKPOINT_DIR
 from gaspar.data import ROOT, pick_device
 from gaspar.evaluate import summarize_run
-from gaspar.experiments import BASELINE, EXPERIMENTS
+from gaspar.experiments import BASELINE, DATASETS, EXPERIMENTS
 
 TRAIN = ROOT / "scripts" / "08_train.py"
+PREPARE = ROOT / "scripts" / "02_prepare.py"
+TOKENIZE = ROOT / "scripts" / "03_tokenize.py"
+
+
+def ensure_dataset(flags: list[str]) -> bool:
+    """Ha a kísérlet --data-dir-je egy még el nem készített adatváltozat, elkészíti. Siker esetén True."""
+    if "--data-dir" not in flags:
+        return True
+    directory = flags[flags.index("--data-dir") + 1]
+    if (ROOT / directory / "train.bin").exists():
+        return True
+    if directory not in DATASETS:
+        print(f"Ismeretlen adatmappa: {directory} (nincs a DATASETS-ben)", flush=True)
+        return False
+    log_path = ROOT / "outputs" / f"prepare_{Path(directory).name}.log"
+    print(f"[{directory}] adat előkészítése → {log_path.relative_to(ROOT)}", flush=True)
+    # A közös szótár (data/prepared/vocab.json) miatt minden változat ugyanazokat a token-azonosítókat használja.
+    steps = [
+        [sys.executable, str(PREPARE), *DATASETS[directory], "--out-dir", directory],
+        [sys.executable, str(TOKENIZE), "--data-dir", directory, "--vocab-from", "data/prepared/vocab.json"],
+    ]
+    with log_path.open("w", encoding="utf-8") as log:
+        for cmd in steps:
+            if subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT).returncode != 0:
+                print(f"[{directory}] HIBA, részletek: {log_path.relative_to(ROOT)}", flush=True)
+                return False
+    return True
 
 
 def main() -> None:
@@ -60,6 +89,8 @@ def main() -> None:
             print(f"[{name}] val {s['val']:.4f}", flush=True)
             continue
 
+        if not ensure_dataset(flags):
+            continue
         cmd = [sys.executable, str(TRAIN), "--name", name, *flags] + (["--resume"] if st == "megszakadt" else [])
         log_path = ROOT / "outputs" / f"train_{name}.log"
         log_path.parent.mkdir(exist_ok=True)

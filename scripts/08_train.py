@@ -123,6 +123,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--name", default="gpt", help="a futás neve → checkpoints/<name>/")
     p.add_argument("--device", default="auto")
+    p.add_argument("--data-dir", default=None, help="adatmappa (alapból data/prepared), pl. data/frac30")
     p.add_argument("--seed", type=int, default=1908)
     # modell
     p.add_argument("--n-layer", type=int, default=6)
@@ -151,8 +152,8 @@ def main() -> None:
 
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
-    tok = load_tokenizer()
-    data = {"train": load_tokens("train"), "val": load_tokens("val")}
+    tok = load_tokenizer(args.data_dir)
+    data = {"train": load_tokens("train", args.data_dir), "val": load_tokens("val", args.data_dir)}
     out_dir = CHECKPOINT_DIR / args.name
 
     cfg = GPTConfig(vocab_size=tok.vocab_size, block_size=args.block_size, n_layer=args.n_layer,

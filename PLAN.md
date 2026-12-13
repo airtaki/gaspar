@@ -31,7 +31,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 4 | Self-attention lépésről lépésre → transformer blokk | ✅ kész |
 | 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ✅ kész |
 | 6 | Generálás: temperature, top-k, top-p, kezdőszöveg; mérések | ✅ kész |
-| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | 🔄 folyamatban (7a és 1–3. csoport kész) |
+| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | 🔄 folyamatban (7a, 1–5. csoport kész; 6–10. hátra) |
 | 8 | *(opcionális)* Saját BPE-tokenizáló (512/1024/2048-es szótár), összevetés bit/karakterben; bővítés: BPE-dropout | ⏳ |
 | 9 | *(opcionális)* Generálás TypeScriptben, böngészőben | ⏳ |
 
@@ -172,7 +172,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
   - **A train–val rés a hosszú kontextusnál nyílik ki:** a 0. pozíción ~0, az előzmény hosszával fokozatosan
     nő, a 128–255. pozíción ~0,14.
     A túltanulás a hosszú távú mintázatok (részletek, fordulatok egyedi folytatásai) megtanulásában van.
-  - Csapda a 5. csoporthoz: más kontextushosszú modellek ablakonkénti átlaga nem összevethető (512-es ablakban
+  - Csapda a 6. csoporthoz: más kontextushosszú modellek ablakonkénti átlaga nem összevethető (512-es ablakban
     több a hosszú előzményű pozíció) → ott minden karaktert azonos maximális előzménnyel kell mérni.
 - **1–3. csoport** (`uv run scripts/13_compare.py --groups 0,1,2,3`, teljes val, legjobb checkpoint):
 
@@ -214,6 +214,74 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
     összehasonlítási alapnak; a „legjobb recept” jelölt: dropout 0,1 és 7–8000 lépés — ezt egy későbbi
     csoportban érdemes kipróbálni, külön, nem a többi változtatással együtt.
 
+- **A folytatás terve (két körben)** – a várakozásokat a futások *előtt* írtuk le:
+
+  | Cs. | Kérdés | Futások | Várakozás |
+  |---|---|---|---|
+  | 4 | Modellméret | `small3m` 4×4×256, `deep21m` 12×6×384, `wide25m` 8×8×512 | A kicsi ~+0,08; a nagyok csak kicsit jobbak, korábbi legjobb lépéssel – az adat a szűk keresztmetszet |
+  | 5 | Adatmennyiség (a tanítófejezetek véletlen része, a val változatlan, közös szótár) | `frac10`, `frac30` (1,08 M karakter ≈ tiny Shakespeare), `frac60` | Korábbi túltanulás; `frac30` ~1,15–1,25 → szétválasztja az adat és a szöveg hatását |
+  | 6 | Kontextushossz (csúszóablakos kiértékeléssel) | 128, 512 | 128: +0,01–0,02; 512: legfeljebb −0,01 |
+  | 7 | GELU; súlymegosztás | 2 futás | GELU ±0,005; súlymegosztás ~0 (90 tokennél) |
+  | 8 | Adatforma A / C (csak a verszövegen mérve) | 2 futás | ±0,01; C talán hajszállal jobb. Ebből lesz a számok nélküli modell is |
+  | 9 | bfloat16 | 1 futás | MPS-en kicsi vagy semmi gyorsulás, loss ±0,005 |
+  | 10 | Legjobb recept (a nyertesek együtt) | 1–2 futás | Összeadódnak-e a hatások? |
+
+  1. kör: 4–5. csoport (`--data-dir`, `--train-fraction`, `--vocab-from`; a futtató az adatváltozatot magától
+  elkészíti). 2. kör: 6–10. csoport (csúszóablakos és maszkolt kiértékelés, `--activation`, `--tie-weights`,
+  `--dtype`, `10_generate.py --plain`).
+
+- **4–5. csoport – 1. kör** (`uv run scripts/13_compare.py --groups 0,4,5`; ábrák: `outputs/position_groups045.png`,
+  `outputs/loss_gpt10m_small3m_deep21m_wide25m.png`, `outputs/loss_gpt10m_frac10_frac30_frac60.png`):
+
+  | futás | változás | param. | tanítókar. | leg. lépés | val | train | rés | Δ val | perc |
+  |---|---|---|---|---|---|---|---|---|---|
+  | gpt10m | alapmodell 6×6×384 | 10,8 M | 3,52 M | 5000 | 1,0210 | 0,889 | 0,132 | | 14,5 |
+  | small3m | 4×4×256 | 3,3 M | 3,52 M | 4750 | 1,1338 | 1,082 | 0,052 | +0,113 | 4,7 |
+  | deep21m | 12×6×384 | 21,4 M | 3,52 M | 5000 | 1,0012 | 0,756 | 0,246 | −0,020 | 24,2 |
+  | wide25m | 8×8×512 | 25,4 M | 3,52 M | 4500 | 1,0047 | 0,771 | 0,233 | −0,016 | 24,1 |
+  | frac10 | a tanítófejezetek 10%-a | 10,8 M | 0,38 M | **1000** | 1,4163 | 1,024 | 0,393 | +0,395 | 12,2 |
+  | frac30 | 30% (≈ tiny Shakespeare) | 10,8 M | 1,08 M | 2500 | **1,1933** | 0,874 | 0,319 | +0,172 | 12,2 |
+  | frac60 | 60% | 10,8 M | 2,13 M | 4750 | 1,0646 | 0,819 | 0,246 | +0,044 | 12,2 |
+
+  (A `frac` futások train lossa a saját, kisebb tanítószövegükön mérve. Mind ugyanazzal a beállítással futott:
+  dropout 0,2, 5000 lépés; a legjobb checkpoint mentése korai leállításként működött.)
+  - **Várakozás és valóság:**
+    - *small3m +0,08* → **+0,113**: rosszabb a vártnál. A rés csak 0,05: a kis modell alultanul, nem az adat
+      a korlátja.
+    - *A nagyok csak kicsit jobbak, korábbi legjobb lépéssel* → kicsit jobbak (−0,020 / −0,016), de a legjobb
+      lépés **nem** lett korábbi: a mély modell val lossa a végéig csökkent, a rés viszont 0,25-ra nőtt.
+      Kétszeres méret ≈ kétszeres idő ≈ ugyanaz a nyereség, mint a kétszer hosszabb tanítás (steps10k: −0,022,
+      24,4 perc). Ennél a számításmennyiségnél mindegy, hogy a pluszt méretre vagy lépésre költjük.
+    - A mély (12 réteg) hajszállal jobb, mint a széles (8×512) – a különbség 0,0035, kb. 4× a zaj: gyenge jel.
+    - *frac30 ~1,15–1,25* → **1,193**: talált.
+  - **Az 1. kérdés válasza – miért ilyen alacsony a loss?** Kb. ugyanannyi tanítószövegnél (1,08 M vs ~1 M
+    karakter) ugyanez a modell a Bibliára 1,19-et ad, Shakespeare-re (Karpathy) 1,47-et. A szöveg hatása tehát
+    **≈ 0,28 nat**, az adatmennyiségé (1,08 M → 3,52 M karakter) **≈ 0,17 nat**. Mindkettő számít, de a nagyobb
+    rész a szöveg egységessége (és a magyar helyesírás olcsó betűi) – a megérzés jó volt.
+    Fenntartás: más nyelv, és Karpathy validációja a szöveg összefüggő vége, a miénk véletlen fejezetek.
+  - **Adatmennyiség – csökkenő hozam:** 0,38 M → 1,42; 1,08 M → 1,19; 2,13 M → 1,06; 3,52 M → 1,02. Minden
+    duplázás kevesebbet hoz (kb. −0,2, −0,13, −0,04 → a görbe laposodik). A teljes adaton ez a modell
+    5000 lépés alatt még nem kezd magolni; a 10%-on már az 1000. lépés után igen: a train 0,09-ig esik
+    (gyakorlatilag kívülről tudja a 107 fejezetet), a val közben 2,69-ig nő.
+  - **Pozíció szerint (val, Δ az alapmodellhez):**
+
+    | futás | 0 | 1 | 2–3 | 4–7 | 8–15 | 16–31 | 32–63 | 64–127 | 128–255 |
+    |---|---|---|---|---|---|---|---|---|---|
+    | small3m | +0,001 | +0,032 | +0,023 | +0,049 | +0,082 | +0,090 | +0,108 | +0,113 | +0,123 |
+    | deep21m | +0,003 | −0,028 | −0,001 | −0,006 | −0,023 | −0,014 | −0,020 | −0,022 | −0,020 |
+    | wide25m | −0,002 | −0,007 | +0,001 | +0,000 | −0,009 | −0,008 | −0,016 | −0,021 | −0,016 |
+    | frac10 | +0,066 | +0,148 | +0,173 | +0,248 | +0,343 | +0,351 | +0,394 | +0,400 | +0,415 |
+    | frac30 | +0,022 | +0,041 | +0,077 | +0,093 | +0,137 | +0,150 | +0,169 | +0,177 | +0,182 |
+    | frac60 | +0,007 | −0,002 | +0,013 | +0,024 | +0,031 | +0,036 | +0,039 | +0,047 | +0,046 |
+
+    Ugyanaz a kép, mint az 1–3. csoportnál: a különbségek a hosszú előzménynél keletkeznek. Feltűnő a `frac10`:
+    a görbéje 8 karakter után szinte vízszintes – kevés adatból a modell a hosszú előzményt nem tudja
+    általánosítható módon használni, csak bemagolni (ott a legnagyobb a rés: 0,41).
+  - **Következtetés:** a nagyobb modell és a hosszabb tanítás azonos áron azonos nyereséget hoz; a
+    korlátot most a számítás adja, nem az adat (a teljes adaton nincs korai túltanulás). A 2. körben az
+    alapmodell marad az összehasonlítási alap; a „legjobb recept” jelöltje bővül: mély modell + dropout 0,1
+    + hosszabb tanítás – ennek a túltanulását érdemes majd figyelni.
+
 ### Loss-létra (validáció, karakterszint, B forma)
 
 | Modell | Val loss (nat/karakter) | bit/karakter | Paraméterek |
@@ -232,6 +300,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | GPT 10M (5. fázis, dropout, lr-ütemezés; becslés) | 1,019 | 1,47 | 10 808 154 |
 | GPT 10M, pontos kiértékelés (7a) | 1,021 | 1,47 | 10 808 154 |
 | GPT 10M, 10 000 lépés (7. fázis, 2. csoport) | **0,999** | **1,44** | 10 808 154 |
+| GPT 21M, 12 réteg (7. fázis, 4. csoport) | 1,001 | 1,44 | 21 448 026 |
 
 ### 8. fázis – ötletek
 - **Négy tokenizáló összevetése ugyanazzal a modellel, bit/karakterben** – egyre nagyobb egységek:

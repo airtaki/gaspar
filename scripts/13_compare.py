@@ -112,7 +112,12 @@ def main() -> None:
     for s in summaries:
         if s["name"] == BASELINE or len(summaries) == 1:
             position_report(s)
-    tag = "_".join(s["name"] for s in summaries) if len(summaries) <= 3 else f"{len(summaries)}runs"
+    if len(summaries) <= 3:
+        tag = "_".join(s["name"] for s in summaries)
+    elif args.groups:
+        tag = "groups" + args.groups.replace(",", "")  # pl. groups045: nem írja felül egy másik csoport ábráját
+    else:
+        tag = f"{len(summaries)}runs"
     plot_positions(summaries, tag)
 
 

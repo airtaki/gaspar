@@ -58,8 +58,11 @@ def summarize_run(run_dir: Path, device: str, extra: dict | None = None) -> dict
     """
     model, _, meta = load_model(run_dir / "best.pt", device)
     ckpt_args = torch.load(run_dir / "best.pt", map_location="cpu")["args"]
-    val = evaluate(model, load_tokens("val"), device)
-    train = evaluate(model, load_tokens("train"), device, max_windows=1600)
+    # A futás a saját adatmappáján értékelődik (a régi checkpointokban nincs data_dir → data/prepared).
+    # Kisebb tanítószövegnél a train-loss a saját, kisebb tanítószövegén mér: így a rés a túltanulást mutatja.
+    directory = ckpt_args.get("data_dir")
+    val = evaluate(model, load_tokens("val", directory), device)
+    train = evaluate(model, load_tokens("train", directory), device, max_windows=1600)
     log = [json.loads(line) for line in (run_dir / "log.jsonl").read_text().splitlines() if line.strip()]
     summary = {
         "name": run_dir.name,

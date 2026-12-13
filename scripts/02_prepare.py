@@ -6,6 +6,8 @@ Mit csinál?
   3. Fejezetekbe csoportosítja a verseket, és a választott formára alakítja őket.
   4. A fejezetek véletlenszerű 10%-át a validációs halmazba teszi (rögzített seed).
   5. Kiírja: data/prepared/train.txt, val.txt, info.json, és statisztikát a képernyőre.
+     (--out-dir esetén máshová; --train-fraction esetén a tanítófejezeteknek csak egy véletlen része
+     kerül be, a validációs halmaz változatlan – ez a 7. fázis adatmennyiség-kísérletéhez kell.)
 
 A három forma (--format):
   A  csak a versek, soronként egy:
@@ -25,6 +27,7 @@ Miért fejezetenként osztunk, és nem versenként?
 Futtatás:
   uv run scripts/02_prepare.py                 # B forma, 10% validáció, seed 1908
   uv run scripts/02_prepare.py --format A
+  uv run scripts/02_prepare.py --train-fraction 0.3 --out-dir data/frac30
 """
 
 import argparse
@@ -36,7 +39,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_CSV = ROOT / "data" / "raw" / "HunKar.csv"
-OUT_DIR = ROOT / "data" / "prepared"
+DEFAULT_OUT = "data/prepared"
 
 # A CSV angol könyvnevei → a Károli-hagyomány magyar nevei.
 # Az írásmód a szövegben előforduló alakokat követi (pl. Ésaiás, Timótheus, thessalonikabeliek),
@@ -168,7 +171,13 @@ def main() -> None:
     parser.add_argument("--format", choices=["A", "B", "C"], default="B", help="a tanítószöveg formája")
     parser.add_argument("--val-fraction", type=float, default=0.1, help="a validációs fejezetek aránya")
     parser.add_argument("--seed", type=int, default=1908, help="a véletlen felosztás magja")
+    parser.add_argument("--train-fraction", type=float, default=1.0,
+                        help="a tanítófejezetek ekkora véletlen része kerül be (a validáció nem változik)")
+    parser.add_argument("--out-dir", default=DEFAULT_OUT, help="kimeneti mappa (a projekt gyökeréhez képest)")
     args = parser.parse_args()
+    out_dir = ROOT / args.out_dir
+    if not 0 < args.train_fraction <= 1:
+        raise SystemExit("A --train-fraction 0 és 1 közötti szám legyen.")
 
     if not RAW_CSV.exists():
         raise SystemExit("Hiányzik a CSV – előbb futtasd: uv run scripts/01_download.py")
@@ -185,28 +194,41 @@ def main() -> None:
     n_val = round(len(chapters) * args.val_fraction)
     val_idx = set(rng.sample(range(len(chapters)), n_val))
 
+    # Adatmennyiség-kísérlet: a tanítófejezeteknek csak egy véletlen része. Külön véletlenszám-generátor,
+    # így a validációs halmaz pontosan ugyanaz marad, mint a teljes adatnál.
+    train_idx = [i for i in range(len(chapters)) if i not in val_idx]
+    if args.train_fraction < 1:
+        n_keep = round(len(train_idx) * args.train_fraction)
+        train_idx = random.Random(args.seed + 1).sample(train_idx, n_keep)
+    train_keep = set(train_idx)
+
     train_parts, val_parts = [], []
     for i, ch in enumerate(chapters):
-        (val_parts if i in val_idx else train_parts).append(render(ch, args.format))
+        if i in val_idx:
+            val_parts.append(render(ch, args.format))
+        elif i in train_keep:
+            train_parts.append(render(ch, args.format))
     # A fejezeteket üres sor választja el egymástól.
     train_text = "\n".join(train_parts)
     val_text = "\n".join(val_parts)
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "train.txt").write_text(train_text, encoding="utf-8")
-    (OUT_DIR / "val.txt").write_text(val_text, encoding="utf-8")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "train.txt").write_text(train_text, encoding="utf-8")
+    (out_dir / "val.txt").write_text(val_text, encoding="utf-8")
 
     val_chapters = [f"{chapters[i]['key'][0]} {chapters[i]['key'][1]}" for i in sorted(val_idx)]
     info = {
         "format": args.format,
         "seed": args.seed,
         "val_fraction": args.val_fraction,
-        "train_chapters": len(chapters) - n_val,
+        "train_fraction": args.train_fraction,
+        "train_chapters": len(train_idx),
         "val_chapters": val_chapters,
     }
-    (OUT_DIR / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print(f"\nForma: {args.format}   seed: {args.seed}   validáció: {n_val} fejezet")
+    print(f"\nForma: {args.format}   seed: {args.seed}   validáció: {n_val} fejezet   "
+          f"tanító: {len(train_idx)} fejezet ({args.train_fraction:.0%})   → {out_dir.relative_to(ROOT)}")
     train_counts = describe("train", train_text)
     val_counts = describe("val", val_text)
     print(f"  arány: a validáció a teljes szöveg {len(val_text) / (len(train_text) + len(val_text)):.1%}-a")

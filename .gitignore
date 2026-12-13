@@ -4,8 +4,7 @@ __pycache__/
 *.pyc
 
 # Adat: letöltött és generált fájlok (szkriptekkel bármikor újra előállíthatók)
-data/raw/
-data/prepared/
+data/
 
 # Később: tanítás közben mentett modellek
 checkpoints/

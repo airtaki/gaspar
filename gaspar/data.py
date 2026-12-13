@@ -15,20 +15,32 @@ PREPARED_DIR = ROOT / "data" / "prepared"
 TOKEN_DTYPE = np.uint8
 
 
-def load_tokenizer() -> CharTokenizer:
-    path = PREPARED_DIR / "vocab.json"
+def data_dir(path: str | Path | None = None) -> Path:
+    """Az adatmappa: alapból data/prepared; relatív útvonal a projekt gyökeréhez képest értendő.
+
+    A 7. fázistól több adatváltozat is lehet (pl. data/frac30 a tanítószöveg 30%-ával),
+    ezért a betöltők megkaphatják, melyik mappából olvassanak.
+    """
+    if path is None:
+        return PREPARED_DIR
+    path = Path(path)
+    return path if path.is_absolute() else ROOT / path
+
+
+def load_tokenizer(directory: str | Path | None = None) -> CharTokenizer:
+    path = data_dir(directory) / "vocab.json"
     if not path.exists():
         raise SystemExit("Hiányzik a vocab.json – előbb futtasd: uv run scripts/03_tokenize.py")
     return CharTokenizer.load(path)
 
 
-def load_tokens(split: str) -> torch.Tensor:
+def load_tokens(split: str, directory: str | Path | None = None) -> torch.Tensor:
     """A 'train' vagy 'val' halmaz tokenjei egyetlen hosszú, 1 dimenziós tenzorban.
 
     A PyTorch az indexeléshez és a beágyazási réteghez int64 (long) típust vár,
     ezért a lemezen tárolt bájtokat átalakítjuk.
     """
-    path = PREPARED_DIR / f"{split}.bin"
+    path = data_dir(directory) / f"{split}.bin"
     if not path.exists():
         raise SystemExit(f"Hiányzik a {path.name} – előbb futtasd: uv run scripts/03_tokenize.py")
     return torch.from_numpy(np.fromfile(path, dtype=TOKEN_DTYPE).astype(np.int64))

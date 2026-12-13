@@ -21,10 +21,10 @@ import re
 import time
 
 import torch
-import torch.nn.functional as F
 
 from gaspar.checkpoint import load_model
 from gaspar.data import PREPARED_DIR, ROOT, load_tokens, pick_device
+from gaspar.evaluate import evaluate
 
 VERSE_RE = re.compile(r"^(\d+) ")
 HEADER_RE = re.compile(r"^(.+) (\d+)\. rész$")
@@ -33,35 +33,11 @@ HEADER_RE = re.compile(r"^(.+) (\d+)\. rész$")
 # ---------------------------------------------------------------------------
 # 1. Kalibráció
 # ---------------------------------------------------------------------------
-@torch.no_grad()
-def loss_by_temperature(model, data: torch.Tensor, temps, device, max_windows=1600, batch_size=64):
-    """Átlagos loss egymást nem átfedő, block_size hosszú ablakokon, minden temperature-re.
-
-    A logitokat egyszer számoljuk ki, és csak a T-vel való osztás változik.
-    """
-    T = model.cfg.block_size
-    n_windows = min(max_windows, (len(data) - 1) // T)
-    stride = (len(data) - 1) // n_windows  # egyenletesen szétszórva a teljes szövegen
-    starts = torch.arange(n_windows) * stride
-    totals = {t: 0.0 for t in temps}
-    count = 0
-    for i in range(0, n_windows, batch_size):
-        s = starts[i : i + batch_size]
-        x = torch.stack([data[j : j + T] for j in s]).to(device)
-        y = torch.stack([data[j + 1 : j + T + 1] for j in s]).to(device)
-        logits, _ = model(x)
-        flat, target = logits.view(-1, logits.size(-1)), y.view(-1)
-        for t in temps:
-            totals[t] += F.cross_entropy(flat / t, target, reduction="sum").item()
-        count += target.numel()
-    return {t: totals[t] / count for t in temps}
-
-
 def part_calibration(model, device):
     temps = [0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1.0, 1.05, 1.1, 1.2, 1.4, 1.7]
     print("1. KALIBRÁCIÓ – loss a logitok T-vel való osztása után\n")
-    val = loss_by_temperature(model, load_tokens("val"), temps, device)
-    train = loss_by_temperature(model, load_tokens("train"), temps, device)
+    val = evaluate(model, load_tokens("val"), device, temps)["loss"]
+    train = evaluate(model, load_tokens("train"), device, temps, max_windows=1600)["loss"]
     print(f"{'T':>6}  {'val loss':>9}  {'bit/kar.':>8}  {'train loss':>10}")
     for t in temps:
         mark = "  ← val minimum" if val[t] == min(val.values()) else ""

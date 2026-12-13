@@ -31,7 +31,7 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | 4 | Self-attention lépésről lépésre → transformer blokk | ✅ kész |
 | 5 | Tanítás élesben: AdamW, kiértékelés, checkpoint, dropout | ✅ kész |
 | 6 | Generálás: temperature, top-k, top-p, kezdőszöveg; mérések | ✅ kész |
-| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | ⏳ |
+| 7 | Kísérletek: modellméret, kontextus, adatforma (A/B/C), hosszabb tanítás, GELU, súlymegosztás, bfloat16 | 🔄 folyamatban (7a és 1–3. csoport kész) |
 | 8 | *(opcionális)* Saját BPE-tokenizáló (512/1024/2048-es szótár), összevetés bit/karakterben; bővítés: BPE-dropout | ⏳ |
 | 9 | *(opcionális)* Generálás TypeScriptben, böngészőben | ⏳ |
 
@@ -153,6 +153,67 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
     32 sorozattal CPU 209, MPS 1836 kar./s. A GPU már egy sorozatnál is nyer (a várakozással szemben).
     KV-cache-sel minden lépésben csak az új pozíciót kellene számolni a teljes 256 helyett → 9. fázis.
 
+### 7. fázis
+- **Módszer:** egyszerre egy változtatás a `gpt10m`-hez képest; előre leírt várakozás; zajszint mérése;
+  összehasonlítás a **teljes validációs szövegen**, egymást nem átfedő 256-os ablakokban (`gaspar/evaluate.py`),
+  nem a tanítás közbeni 100 véletlen adagos becslésen.
+- **Eszközök:** `gaspar/experiments.py` (a kísérletek listája), `12_experiments.py` (futtató: átugorja a
+  kész futásokat, a megszakadtat folytatja, a végén törli a `last.pt`-t), `13_compare.py` (táblázat, zajszint,
+  pozíció szerinti loss ábrája). A `08_train.py` a tanítás végén `summary.json`-t ír.
+- **7a – az alapmodell pontosan:** val **1,0210** (a becslés 1,0188 volt), train 0,8893, rés 0,132.
+- **7a – loss a kontextuson belüli pozíció szerint** (`outputs/position_gpt10m.png`, val, sávátlagok):
+
+  | pozíció | 0 | 1 | 2–3 | 4–7 | 8–15 | 16–31 | 32–63 | 64–127 | 128–255 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | val | 2,572 | 2,079 | 1,566 | 1,253 | 1,145 | 1,072 | 1,033 | 0,993 | 0,982 |
+
+  - A 0. pozíció (semmi előzmény) 2,57 ≈ a bigram 2,53-a; néhány karakter után jön a nagy javulás, 64 fölött
+    már csak századok. → Az 512-es kontextustól kicsi nyereség várható.
+  - **A train–val rés a hosszú kontextusnál nyílik ki:** a 0. pozíción ~0, az előzmény hosszával fokozatosan
+    nő, a 128–255. pozíción ~0,14.
+    A túltanulás a hosszú távú mintázatok (részletek, fordulatok egyedi folytatásai) megtanulásában van.
+  - Csapda a 5. csoporthoz: más kontextushosszú modellek ablakonkénti átlaga nem összevethető (512-es ablakban
+    több a hosszú előzményű pozíció) → ott minden karaktert azonos maximális előzménnyel kell mérni.
+- **1–3. csoport** (`uv run scripts/13_compare.py --groups 0,1,2,3`, teljes val, legjobb checkpoint):
+
+  | futás | változás | leg. lépés | val | train | rés | Δ val |
+  |---|---|---|---|---|---|---|
+  | gpt10m | alapmodell (dropout 0,2, 5000 lépés) | 5000 | 1,0210 | 0,889 | 0,132 | |
+  | seed1 | seed 1 | 4750 | 1,0226 | 0,894 | 0,128 | +0,0016 |
+  | seed2 | seed 2 | 4750 | 1,0219 | 0,895 | 0,127 | +0,0009 |
+  | steps10k | 10 000 lépés | 8500 | **0,9992** | 0,773 | 0,226 | **−0,0218** |
+  | dropout0 | dropout 0 | **2250** | 1,0968 | 0,917 | 0,179 | +0,0758 |
+  | dropout01 | dropout 0,1 | 5000 | 1,0128 | 0,783 | 0,230 | −0,0082 |
+  | dropout03 | dropout 0,3 | 5000 | 1,0615 | 0,976 | 0,086 | +0,0405 |
+
+  - **Zajszint:** 3 seed szórása 0,0008, terjedelme 0,0016. Ennél kisebb eltérés nem jelent semmit; a fenti
+    különbségek mind ennek sokszorosai.
+  - **Hosszabb tanítás (−0,022):** a val 7000 lépés után már alig mozdul (1,003 → 0,997), közben a rés 0,13-ról
+    0,23-ra nő. Kétszeres számítás, ~2% nyereség; a további lépések szinte csak magolást hoznának.
+    Érdekesség: 5000 lépésnél a 10k-s futás még *rosszabb* (1,030), mert ott a tanulási ráta még magas —
+    a koszinuszos ütemezés végi lehűlés sokat ad.
+  - **Dropout 0 – tankönyvi túltanulás:** a val 2250 lépés körül a legjobb (pontosan mérve 1,097), utána emelkedik, az 5000.
+    lépésnél 1,386, miközben a train 0,49-ig esik. A legjobb checkpoint mentése itt korai leállításként
+    működött; nélküle 1,39 lenne az eredmény.
+  - **Dropout 0,1 jobb, mint 0,2 (−0,008, ~10× a zaj):** 5000 lépésnél a 0,2 még túl erős fék; a 0,1 a modellt
+    jobban illeszti, és a val még nem fordult fel. Hosszabb tanításnál ez megfordulhat (a rés már most 0,23).
+  - **Dropout 0,3:** a legkisebb rés (0,086), de alultanul: a train is magas. A regularizálás ára a lassabb tanulás.
+  - **Hol a különbség? (val, Δ az alapmodellhez pozíciósávonként)**
+
+    | futás | 0 | 1 | 2–3 | 4–7 | 8–15 | 16–31 | 32–63 | 64–127 | 128–255 |
+    |---|---|---|---|---|---|---|---|---|---|
+    | steps10k | +0,001 | −0,001 | −0,001 | −0,005 | −0,016 | −0,022 | −0,026 | −0,026 | −0,020 |
+    | dropout01 | −0,003 | −0,002 | +0,006 | −0,006 | −0,012 | −0,007 | −0,010 | −0,010 | −0,007 |
+    | dropout03 | +0,015 | +0,001 | +0,008 | +0,020 | +0,031 | +0,040 | +0,042 | +0,040 | +0,043 |
+    | dropout0 | +0,037 | +0,045 | +0,096 | +0,069 | +0,078 | +0,069 | +0,069 | +0,072 | +0,081 |
+
+    A rövid előzményű jóslás (0–7. pozíció, kb. „a következő betű a szón belül”) már az alapmodellben kész;
+    a hosszabb tanítás és a gyengébb dropout csak a 8+ karakteres előzménynél nyer. Ugyanott nyílik ki a rés
+    is: a hosszú kontextus egyszerre a tanulás és a túltanulás terepe.
+  - **Következtetés a további kísérletekhez:** az alapbeállítás (dropout 0,2, 5000 lépés) maradhat
+    összehasonlítási alapnak; a „legjobb recept” jelölt: dropout 0,1 és 7–8000 lépés — ezt egy későbbi
+    csoportban érdemes kipróbálni, külön, nem a többi változtatással együtt.
+
 ### Loss-létra (validáció, karakterszint, B forma)
 
 | Modell | Val loss (nat/karakter) | bit/karakter | Paraméterek |
@@ -168,7 +229,9 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | Tr. 4: + 4 blokk (maradék, norma nélkül) | 3,309 | 4,77 | 762 970 |
 | Tr. 5: + reziduális kapcsolatok | 1,429 | 2,06 | 829 018 |
 | Tr. 6: + LayerNorm (teljes GPT-blokk) | 1,286 | 1,86 | 831 322 |
-| GPT 10M (5. fázis, dropout, lr-ütemezés) | **1,019** | **1,47** | 10 808 154 |
+| GPT 10M (5. fázis, dropout, lr-ütemezés; becslés) | 1,019 | 1,47 | 10 808 154 |
+| GPT 10M, pontos kiértékelés (7a) | 1,021 | 1,47 | 10 808 154 |
+| GPT 10M, 10 000 lépés (7. fázis, 2. csoport) | **0,999** | **1,44** | 10 808 154 |
 
 ### 8. fázis – ötletek
 - Saját BPE kis szótárral (512 / 1024 / 2048), összevetés a karakterszintű modellel **bit/karakterben**
@@ -196,4 +259,7 @@ uv run scripts/10_generate.py --prompt 'És monda Isten:'      # --temperature, 
 uv run scripts/10_generate.py --compare                       # T = 0 / 0,5 / 0,8 / 1,0 / 1,3 egymás alatt
 uv run scripts/10_generate.py --explain 15                    # lépésenkénti magyarázat
 uv run scripts/11_sampling_analysis.py --name gpt10m          # kalibráció, bemagolás, szerkezet, sebesség (~2 perc)
+uv run scripts/12_experiments.py --list                       # a 7. fázis kísérletei és állapotuk
+uv run scripts/12_experiments.py --groups 1,2,3               # futtatás egymás után (háttérben is futtatható)
+uv run scripts/13_compare.py --groups 0,1,2,3                 # táblázat, zajszint, pozíció szerinti loss
 ```

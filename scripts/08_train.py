@@ -30,6 +30,7 @@ import torch
 
 from gaspar.checkpoint import load_model
 from gaspar.data import ROOT, get_batch, load_tokenizer, load_tokens, pick_device
+from gaspar.evaluate import summarize_run
 from gaspar.model import GPT, GPTConfig
 
 CHECKPOINT_DIR = ROOT / "checkpoints"
@@ -239,6 +240,12 @@ def main() -> None:
     steps_done = args.max_steps - start_step
     print(f"\nTanítási idő: {train_time / 60:.1f} perc ({train_time / max(1, steps_done) * 1000:.0f} ms/lépés)")
     print(f"Legjobb val loss: {best_val:.4f} ({best_val / math.log(2):.3f} bit/karakter) → {out_dir.relative_to(ROOT)}/best.pt")
+
+    # Pontos kiértékelés a teljes validációs szövegen (a kísérletek összehasonlításához).
+    summary = summarize_run(out_dir, device, extra={
+        "train_minutes": train_time / 60, "ms_per_step": train_time / max(1, steps_done) * 1000})
+    print(f"Pontos kiértékelés (teljes val): {summary['val']:.4f} ({summary['val_bits']:.3f} bit/karakter), "
+          f"train {summary['train']:.4f}, rés {summary['gap']:.3f} → {out_dir.relative_to(ROOT)}/summary.json")
 
     # Rövid minta a legjobb modellből (részletesebben: scripts/10_generate.py).
     model, tok, _ = load_model(out_dir / "best.pt", device)

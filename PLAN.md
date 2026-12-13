@@ -234,6 +234,37 @@ a revideált Károli-Biblia (1908) szövegén tanítva. Tanulóprojekt, nem term
 | GPT 10M, 10 000 lépés (7. fázis, 2. csoport) | **0,999** | **1,44** | 10 808 154 |
 
 ### 8. fázis – ötletek
+- **Négy tokenizáló összevetése ugyanazzal a modellel, bit/karakterben** – egyre nagyobb egységek:
+  karakter → „ábécé-tokenizáló” (a magyar ábécé betűi) → szótag (hangtani egység) → BPE 512 / 1024 (statisztikai egység).
+- **Ábécé-tokenizáló:** a magyar ábécé kettős betűi egy tokenként: `cs, dz, gy, ly, ny, sz, ty, zs`, valamint a
+  forrás régies `cz`-je (*arcz*, *czím*); `dzs` nem kell (a szövegben 0-szor fordul elő). Mohó, balról jobbra bontás.
+  - Előzetes számolás a tanítószövegen: a sorozat csak **3,1%-kal** rövidül (sz 40 015, gy 28 329, ny 12 293,
+    ly 10 606, cs 9 312, zs 3 303, cz 2 209, ty 2 201, dz 28).
+  - Várható hibák: morfémahatár (*igaz+ság* → hibás *zs*; az *igazság* három leggyakoribb alakja 242-szer),
+    hosszú mássalhangzó (*asszony* → s + sz), nagybetűs változatok (*Sz*, *SZ*), ritka tokenek (*dz*).
+  - Várakozás: ±0,01 bit/karakter körüli, a zaj határán lévő különbség (a második betű már most is „olcsó”).
+- **Szótag-tokenizáló:** a magyar elválasztás szabályai szerint (minden magánhangzó egy szótag; mássalhangzó-
+  torlódásból az utolsó kerül át; a kettős betűk egy egységek). Szótár: az 1024 / 2048 leggyakoribb szótag, a
+  ritkább szótagok betűkre bomlanak.
+  - Előzetes becslés (egyszerű szabályos bontás, kisbetűsítve): 4 673 féle szótag, átlag 2,45 betű, a sorozat a
+    karakterszint ~53%-a; az 1024 leggyakoribb szótag a szótag-előfordulások 95%-át, a 2048 a 99%-át fedi le;
+    a val szótagjainak csak 0,1%-a ismeretlen (a szavaknak 6,9%-a).
+  - Az elválasztás hangtani, nem alaktani: *há-za-i-tok-ban* ↔ *ház-a-i-tok-ban*, a tő hol *ház*, hol *há*.
+    Várakozás: a BPE szintje körül vagy kicsit alatta.
+  - A szabályos bontás az összetételeknél és igekötőknél téved (*i-ga-zság*, *me-gér-té*). Lehetséges
+    mini-kísérlet: szabályos bontás ↔ a LibreOffice magyar elválasztási mintái (összetétel-tudatos).
+  - **Veszteségmentesség:** `decode(encode(szöveg)) == szöveg` a teljes korpuszon (próbával ellenőrizve).
+  - **Hosszú kettős betűk – az 1908-as helyesírás sajátossága:**
+    - Tövön belül rövidítve írja: *asszony, vissza, össze* (`ssz` 2 331-szer), *mennyei, annyira* (`nny` 693).
+    - Toldalékhatáron kiírja mindkettőt (a mai helyesírás már rövidít): *királylyal, melylyel* (`lyly` 223),
+      *gonoszszal, iszszák* (`szsz` 239), *aranynyal* (`nyny` 139), *arczczal* (`czcz` 42), *nagygyá* (`gygy` 35).
+      A régi írásmód tehát jelöli a morfémahatárt, ez a szótagolásnak kedvez (*go-nosz-szal*).
+    - Nem következetes: *mellyel* (17) mellett *melylyel*, *öccse* mellett *öcscse*.
+    - Ezért az *asz-szony* típusú elválasztás nem lehet dekódolási szabály (ütközne a *gonosz-szal*-lal).
+      Alapváltozat: az írott alakot követjük, *as-szony, vis-sza, mes-sze*. Változat: egy „hosszú” jelölő token
+      (*a ‹hosszú› szony*), és összevetjük, melyiket tanulja jobban a modell.
+- **A BPE első 30 összevonásának vizsgálata:** megtalálja-e magától az ábécé kettős betűit, és mit vesz fel még
+  (toldalékok? gyakori szavak?).
 - Saját BPE kis szótárral (512 / 1024 / 2048), összevetés a karakterszintű modellel **bit/karakterben**
   (a tokenenkénti loss nem hasonlítható közvetlenül).
 - **Bővítés: BPE-dropout / subword regularization** (Kudo 2018, Provilkov és tsai 2020): tanítás közben

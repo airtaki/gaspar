@@ -1,8 +1,9 @@
 # Gaspar – záró összefoglaló
 
 Karakterszintű GPT a nulláról, a revideált Károli-Biblia (1908) szövegén, Karpathy nanoGPT-je nyomán.
-Tanulóprojekt: a cél az volt, hogy minden lépésnél értsük, mi történik és miért. A részletes döntések,
-mérések és futtatási parancsok a [PLAN.md](PLAN.md)-ben vannak; ez a fájl a történet és a tanulságok.
+Tanulóprojekt: a cél az volt, hogy minden lépésnél értsük, mi történik és miért. A részletes döntések és
+mérések a [fázisok](phases/README.md) leírásában, a futtatási parancsok a [parancsok](commands.md) között vannak;
+ez a fájl a történet és a tanulságok.
 
 ## Számokban
 
@@ -106,11 +107,15 @@ A tévedések tanítottak a legtöbbet.
 
 ## Kipróbálás
 
+A `steps10k` a legjobb modell; a [gyors kezdés](../README.md#gyors-kezdés) után a
+`uv run scripts/12_experiments.py --groups 2` tanítja be (Apple M5 Max-on kb. 25 perc), utána:
+
 ```bash
 uv run scripts/10_generate.py --name steps10k --prompt 'És monda Isten:' --temperature 0.8
 ```
 
 ```bash
+uv run scripts/15_export_web.py --name steps10k
 npm --prefix web run dev
 ```
 

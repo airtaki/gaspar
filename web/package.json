@@ -1,6 +1,7 @@
 {
   "name": "gaspar-web",
   "private": true,
+  "license": "MIT",
   "description": "A Gaspar modell böngészős változata (9. fázis): a GPT előre-számítása TypeScriptben, könyvtár nélkül.",
   "type": "module",
   "scripts": {
